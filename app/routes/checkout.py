@@ -922,6 +922,10 @@ def checkout(package_id):
                 _verification_unavailable = _ver_estado == 'error'
                 if _ver_estado == 'ok':
                     player_nickname = _ver_nick
+                elif _verification_unavailable:
+                    # Sin verificación no se guarda un nick que no se pudo
+                    # confirmar para ESTE ID (podría ser el de otro jugador).
+                    player_nickname = ''
 
             checkout_data[pkg_key] = {
                 'player_id': player_id,
@@ -1061,6 +1065,8 @@ def checkout(package_id):
                 data['player_nickname'] = _ver_nick
             elif _ver_estado == 'error':
                 _verification_unavailable = True
+        if _verification_unavailable:
+            data['player_nickname'] = ''
 
         # Tope de creación: se cuenta aquí, después de validar correo, zona e ID
         # (así un cliente que corrige un dato no gasta cupo) y antes de guardar
