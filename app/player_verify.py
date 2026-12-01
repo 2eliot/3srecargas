@@ -253,8 +253,21 @@ def _scrape_html_profile(uid: str) -> str:
 
 # ── Blood Strike (Smile.One) scraper ────────────────────────────────────────
 
+class VerifierUnavailable(RuntimeError):
+    """El verificador no respondió o respondió algo que no permite decidir.
+
+    Se distingue de un ID inexistente para que una caída del servicio no se
+    trate como "ese jugador no existe" y bloquee compras legítimas.
+    """
+
+
 def scrape_smileone_bloodstrike_nick(role_id: str, bs_package_id: str = "", bs_server_id: str = "-1") -> str:
-    """Consulta la API interna de Smile.One Brasil para obtener el nickname de Blood Strike."""
+    """Nickname de Blood Strike, "" si el ID no existe.
+
+    Lanza `VerifierUnavailable` si Smile.One está caído, cambió la respuesta o
+    no se puede saber si el ID existe. Así el caller puede dejar comprar y
+    marcar la orden para revisión en vez de rechazarla como ID inválido.
+    """
     try:
         sess = _requests_lib.Session()
         sess.headers.update({
@@ -265,6 +278,8 @@ def scrape_smileone_bloodstrike_nick(role_id: str, bs_package_id: str = "", bs_s
         page_url = "https://www.smile.one/br/merchant/game/bloodstrike?source=other"
         page = sess.get(page_url, timeout=8)
         print(f"[BS] page status={page.status_code} cookies={dict(sess.cookies)}")
+        if page.status_code != 200:
+            raise VerifierUnavailable(f"Smile.One pagina HTTP {page.status_code}")
         # Extract CSRF token from _csrf cookie (Yii2 PHP serialized format)
         csrf = ""
         raw_csrf_cookie = sess.cookies.get("_csrf", "")
@@ -316,7 +331,9 @@ def scrape_smileone_bloodstrike_nick(role_id: str, bs_package_id: str = "", bs_s
             if resp.status_code == 200:
                 break
         if not resp or resp.status_code != 200:
-            return ""
+            raise VerifierUnavailable(
+                f"Smile.One checkrole HTTP {getattr(resp, 'status_code', 'sin respuesta')}"
+            )
         try:
             import json
             data = resp.json()
@@ -327,12 +344,16 @@ def scrape_smileone_bloodstrike_nick(role_id: str, bs_package_id: str = "", bs_s
             if txt.startswith('{"code":'):
                 data = json.loads(txt)
             else:
-                return ""
+                raise VerifierUnavailable("Smile.One respondió algo que no es JSON")
         # Handle error codes
-        if int(data.get("code") or 0) != 200:
-            # 201 = USER ID no existe, 404 = not found, etc.
+        code = int(data.get("code") or 0)
+        if code != 200:
+            # 201 = USER ID no existe, 404 = not found. Cualquier otro código
+            # (o un 200 sin datos) es el servicio caído/cambiado, no un ID malo.
             print(f"[BS] API error: {data.get('info', '')}")
-            return ""
+            if code in (201, 404):
+                return ""
+            raise VerifierUnavailable(f"Smile.One código {code}")
         # Extract username from various possible structures
         username = (
             (data.get("data") or {}).get("username")
@@ -347,7 +368,9 @@ def scrape_smileone_bloodstrike_nick(role_id: str, bs_package_id: str = "", bs_s
         if username:
             return username.strip()
         print(f"[BS] JSON completo: {data}")
-        return ""
+        raise VerifierUnavailable("Smile.One respondió 200 sin nickname")
+    except VerifierUnavailable:
+        raise
     except Exception as e:
         print(f"[BS] Error: {e}")
-        return ""
+        raise VerifierUnavailable(str(e)) from e

@@ -885,6 +885,7 @@ def checkout(package_id):
 
             category_slug = (game.category.slug if game.category else '').lower()
             tarjetas_without_id = category_slug == 'tarjetas'
+            _verification_unavailable = False
 
             if not tarjetas_without_id:
                 player_id = _normalize_game_player_id(game, player_id)
@@ -911,10 +912,14 @@ def checkout(package_id):
                     return _init_error(_zone_problem)
                 # Solo se recarga a IDs verificados en los juegos con verificador. El nick
                 # del formulario no cuenta como prueba: se confirma aquí, en el servidor.
+                # Si el verificador está caído (`error`), NO se bloquea la compra: la
+                # orden se crea y queda anotada para que el admin revise el ID. Solo se
+                # rechaza cuando el verificador respondió que ese ID no existe.
                 from .verify import require_verified_player, VERIFIED_PLAYER_ERRORS
                 _ver_estado, _ver_nick = require_verified_player(game.id, player_id)
-                if _ver_estado in VERIFIED_PLAYER_ERRORS:
-                    return _init_error(VERIFIED_PLAYER_ERRORS[_ver_estado])
+                if _ver_estado == 'not_found':
+                    return _init_error(VERIFIED_PLAYER_ERRORS['not_found'])
+                _verification_unavailable = _ver_estado == 'error'
                 if _ver_estado == 'ok':
                     player_nickname = _ver_nick
 
@@ -927,6 +932,7 @@ def checkout(package_id):
                 'payment_method': payment_method,
                 'affiliate_code': aff_code,
                 'stale_note': stale_note,
+                'verification_unavailable': _verification_unavailable,
             }
 
             identity_meta = extract_customer_identifier_for_game(game, player_id=player_id, email=email)
@@ -1040,14 +1046,21 @@ def checkout(package_id):
             _zone_problem = zone_problem(game, (data.get('zone_id') or '').strip())
             if _zone_problem:
                 return _confirm_fail(_zone_problem + ' Vuelve a la tienda y corrígela.', code='zone_required')
-        # Segunda barrera antes de crear la orden (usa la caché del paso 1, no reconsulta).
-        if not is_wallet and (data.get('player_id') or '').strip():
+        # Segunda barrera antes de crear la orden (usa la caché del paso 1, no
+        # reconsulta). Si en el paso 1 ya se vio que el verificador estaba
+        # caído, no se le hace esperar otra vez: la orden se crea y se anota
+        # para revisión. Solo se rechaza un ID que el verificador dio como
+        # inexistente.
+        _verification_unavailable = bool(data.get('verification_unavailable'))
+        if not is_wallet and (data.get('player_id') or '').strip() and not _verification_unavailable:
             from .verify import require_verified_player, VERIFIED_PLAYER_ERRORS
             _ver_estado, _ver_nick = require_verified_player(game.id, data.get('player_id'))
-            if _ver_estado in VERIFIED_PLAYER_ERRORS:
-                return _confirm_fail(VERIFIED_PLAYER_ERRORS[_ver_estado], 'danger')
+            if _ver_estado == 'not_found':
+                return _confirm_fail(VERIFIED_PLAYER_ERRORS['not_found'], 'danger')
             if _ver_estado == 'ok':
                 data['player_nickname'] = _ver_nick
+            elif _ver_estado == 'error':
+                _verification_unavailable = True
 
         # Tope de creación: se cuenta aquí, después de validar correo, zona e ID
         # (así un cliente que corrige un dato no gasta cupo) y antes de guardar
@@ -1287,6 +1300,17 @@ def checkout(package_id):
             else:
                 payment_amount = _normalize_bs_checkout_amount(final_amount)
 
+        # Nota interna (el cliente no la ve): deja rastro de que el ID no se
+        # pudo verificar cuando el verificador estaba caído, para que el admin
+        # lo revise antes de entregar. Se suma a la nota de pestaña vieja.
+        _order_notes = (data.get('stale_note') or '').strip()
+        if _verification_unavailable:
+            _verification_note = (
+                'Verificación de ID no disponible al crear la orden '
+                '(el verificador no respondió). Revisar el ID antes de entregar.'
+            )
+            _order_notes = f'{_order_notes}\n{_verification_note}'.strip() if _order_notes else _verification_note
+
         order = Order(
             game_id=game.id,
             package_id=package.id,
@@ -1317,7 +1341,7 @@ def checkout(package_id):
             affiliate_id=affiliate.id if affiliate else None,
             idempotency_key=submitted_confirm_token,
             status='pending',
-            notes=((data.get('stale_note') or '').strip() or None),
+            notes=(_order_notes or None),
             client_ip=_order_ip or None,
             user_agent=((request.user_agent.string or '')[:512] or None),
         )

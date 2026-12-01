@@ -336,8 +336,15 @@
                     var nf = botSays('No encontré ese ID. Revísalo y escríbelo otra vez.');
                     addActions(nf, [{ label: 'Escribir el ID otra vez', primary: true, action: function () { lock(nf, null); askId(P); } }, { label: 'Hablar con soporte', action: talkToSupport }]);
                 } else {
-                    var er = botSays('No pude verificar tu ID ahora. Intenta de nuevo en unos segundos.');
-                    addActions(er, [{ label: 'Reintentar', primary: true, action: function () { lock(er, null); verifyNick(P); } }, { label: 'Hablar con soporte', action: talkToSupport }]);
+                    // El verificador no respondió: no se frena la compra. Se
+                    // avisa y se deja continuar; el pedido queda anotado para
+                    // que el admin revise el ID antes de entregar.
+                    var er = botSays('No pudimos verificar tu ID ahora, pero puedes continuar con tu pedido. Revisaremos el ID antes de entregar.');
+                    addActions(er, [
+                        { label: 'Continuar', primary: true, action: function () { lock(er, null); userSays('Continuar'); afterId(P); } },
+                        { label: 'Reintentar', action: function () { lock(er, null); verifyNick(P); } },
+                        { label: 'Hablar con soporte', action: talkToSupport }
+                    ]);
                 }
             })
             .catch(function () {

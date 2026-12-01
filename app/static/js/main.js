@@ -2414,8 +2414,13 @@ window.nxDebug = function () {};
         }
     }
     function setNickUILoading() {
+        verifyState.verifiedNick = '';
         var el = document.getElementById('playerNickname');
         var btn = document.getElementById('btnVerifyPlayer');
+        // Al empezar una verificación nueva, el nick anterior ya no sirve:
+        // si el ID cambió, no se debe enviar el nombre viejo al pedido.
+        var hidden = document.getElementById('playerNicknameHidden');
+        if (hidden) hidden.value = '';
         if (el) {
             el.style.color = '#a3a3a3';
             el.textContent = 'Verificando...';
@@ -2430,6 +2435,8 @@ window.nxDebug = function () {};
         verifyState.verifiedNick = '';
         var el = document.getElementById('playerNickname');
         var btn = document.getElementById('btnVerifyPlayer');
+        var hidden = document.getElementById('playerNicknameHidden');
+        if (hidden) hidden.value = '';
         if (el) {
             el.style.color = '#fca5a5';
             el.textContent = msg || 'No se pudo verificar';
@@ -2441,6 +2448,24 @@ window.nxDebug = function () {};
             // con reintentar en unos segundos. Antes quedaba deshabilitado
             // mostrando "Revisar ID" sin que el clic hiciera nada.
             btn.textContent = 'Reintentar';
+            btn.disabled = false;
+        }
+    }
+    // El verificador no respondió (caída, timeout o límite): no se presenta
+    // como un ID malo. Se avisa sin bloquear y se deja seguir con el pedido.
+    function setNickUISoft(msg) {
+        verifyState.verifiedNick = '';
+        var el = document.getElementById('playerNickname');
+        var btn = document.getElementById('btnVerifyPlayer');
+        var hidden = document.getElementById('playerNicknameHidden');
+        if (hidden) hidden.value = '';
+        if (el) {
+            el.style.color = '#fbbf24';
+            el.textContent = msg || 'No pudimos verificar tu ID ahora. Puedes continuar con tu pedido.';
+            el.style.display = 'block';
+        }
+        if (btn) {
+            btn.textContent = 'Verificar de nuevo';
             btn.disabled = false;
         }
     }
@@ -2527,9 +2552,17 @@ window.nxDebug = function () {};
             .then(function(res) {
                 return res.json().then(function(data) {
                     if (requestSeq !== verifyState.requestSeq || uid !== verifyState.lastUidRequested) return;
-                    if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || 'No se pudo verificar');
+                    if (!res.ok || !data || !data.ok) {
+                        var err = new Error((data && data.error) || 'No se pudo verificar');
+                        err.status = res.status;
+                        throw err;
+                    }
                     var nick = (data.nick || '').toString().trim();
-                    if (!nick) throw new Error('ID no encontrado');
+                    if (!nick) {
+                        var notFound = new Error('ID no encontrado');
+                        notFound.status = 404;
+                        throw notFound;
+                    }
                     setVerifyCachedNick(uid, nick);
                     verifyState.lastUidVerified = uid;
                     setNickUIOk(nick);
@@ -2538,7 +2571,15 @@ window.nxDebug = function () {};
             .catch(function(e) {
                 if (e && e.name === 'AbortError') return;
                 if (requestSeq !== verifyState.requestSeq) return;
-                setNickUIErr(window.nxFriendlyError(e, 'No se pudo verificar'));
+                var status = e && e.status;
+                if (status === 400 || status === 404) {
+                    // El verificador sí respondió: ese ID no existe. Se avisa
+                    // como error real y no se deja pasar como si nada.
+                    setNickUIErr(window.nxFriendlyError(e, 'No se pudo verificar'));
+                } else {
+                    // Caída, timeout, límite o red: la compra no se bloquea.
+                    setNickUISoft('No pudimos verificar tu ID ahora. Puedes continuar con tu pedido.');
+                }
                 setVerifyCachedNick(uid, '');
             })
             .finally(function() {

@@ -101,6 +101,10 @@ def _verify_free_fire(uid, gid_raw):
         _player_cache_set(cache_key, nick, ttl_seconds=600)
         return {"ok": True, "uid": uid, "nick": nick, "cached": False}, 200
 
+    if nick is None:
+        # El singleflight se cansó de esperar al bot: es una caída/lentitud,
+        # no un ID inexistente. No se cachea como negativo.
+        return {"ok": False, "error": "No se pudo verificar el ID"}, 502
     if not nick:
         # El 404 de Hype es autoritativo (a diferencia de FFMania), pero se
         # cachea corto por si fue una rareza transitoria del bot.
@@ -120,11 +124,18 @@ def _verify_bloodstrike(uid, gid_raw):
         return {"ok": True, "uid": uid, "nick": cached, "cached": True}, 200
 
     bs_server_id = (_get_setting("bs_server_id", "-1") or "-1").strip()
-    nick = scrape_smileone_bloodstrike_nick(uid, gid_raw, bs_server_id)
+    try:
+        nick = scrape_smileone_bloodstrike_nick(uid, gid_raw, bs_server_id)
+    except Exception:
+        # Smile.One caído o con una respuesta rara: NO es "ID no encontrado".
+        # Se devuelve error para que la compra no se bloquee y el admin revise.
+        current_app.logger.warning("Blood Strike: verificador no disponible", exc_info=True)
+        return {"ok": False, "error": "No se pudo verificar el ID"}, 502
 
-    _player_cache_set(cache_key, nick, ttl_seconds=600)
     if not nick:
+        # El servicio respondió que ese ID no existe (confirmado).
         return {"ok": False, "error": "ID no encontrado"}, 404
+    _player_cache_set(cache_key, nick, ttl_seconds=600)
     return {"ok": True, "uid": uid, "nick": nick, "cached": False}, 200
 
 
