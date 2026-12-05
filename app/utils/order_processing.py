@@ -10,7 +10,7 @@ from ..models import (
     RevendedoresItemMapping, db,
 )
 from .locks import acquire_lock, release_lock
-from .code_crypto import decrypt_code, encrypt_code
+from .code_crypto import decrypt_code, decrypt_code_checked, encrypt_code
 from .minigames import ensure_minigame_opportunity
 from .notifications import notify_order_approved, notify_order_completed
 from .order_pause import order_paused_now, paused_result
@@ -214,6 +214,42 @@ def _rev_rejection_flags(steps, step_index, step, cause):
         'steps_done': steps_done,
         'safe_to_switch': step_index == 0 and steps_done == 0 and not step.get('ambiguous_attempt'),
     }
+
+
+def _order_is_code_section(order):
+    """La orden es de la sección de códigos de la web (categoría 'tarjetas')."""
+    category = order.game.category if order.game else None
+    return bool(category and (category.slug or '').lower() == 'tarjetas')
+
+
+def _save_revendedores_codes(order, raw_codes):
+    """Guarda en la orden el código que Revendedores devuelve en `redeemed_pin`.
+
+    Solo para la sección de códigos (tarjetas): en las recargas por ID ese
+    campo trae un recibo, no un código. Sin esto la orden quedaba 'completada'
+    y pagada, pero el cliente nunca veía su código. Se guarda cifrado, igual
+    que los PINs propios, y sin repetir códigos ya guardados.
+    """
+    if not _order_is_code_section(order):
+        return
+    codes = [c.strip() for c in str(raw_codes or '').split('\n') if c.strip()]
+    if not codes:
+        return
+    existing = order.pin_delivered or ''
+    ok, plain = decrypt_code_checked(existing)
+    if existing and not ok:
+        # No se pudo descifrar con la clave actual: no se reescribe la orden
+        # para no borrar los códigos que ya tenía.
+        current_app.logger.error(
+            'No se pudo descifrar el código de la orden %s; no se agregan los códigos de Revendedores.',
+            getattr(order, 'id', '?'),
+        )
+        return
+    current = [c for c in plain.split('\n') if c.strip()]
+    for code in codes:
+        if code not in current:
+            current.append(code)
+    order.pin_delivered = encrypt_code('\n'.join(current))
 
 
 def _load_revendedores_auto_response(order, catalog_items, base_state=None):
@@ -525,6 +561,7 @@ def process_revendedores_queue(order, base_state=None, force=False):
                 confirmed_order = confirmed.get('order') or {}
 
                 if confirmed_status == 'completada':
+                    _save_revendedores_codes(order, confirmed_order.get('redeemed_pin'))
                     step.update({
                         'success': True,
                         'pending_verification': False,
@@ -695,6 +732,7 @@ def process_revendedores_queue(order, base_state=None, force=False):
                 # rev_status vacío (API antigua) o 'completada' → éxito real
                 player_name = rev_data.get('player_name', '')
                 ref_no = rev_data.get('reference_no', '')
+                _save_revendedores_codes(order, rev_data.get('redeemed_pin'))
                 step.update({
                     'success': True,
                     'pending_verification': False,
@@ -876,7 +914,9 @@ def process_revendedores_queue(order, base_state=None, force=False):
     process_affiliate_commission(order)
     db.session.commit()
     try:
-        notify_order_completed(order, order.package, order.game)
+        # En la sección de códigos el correo lleva el código que entregó Revendedores.
+        rev_code = (decrypt_code(order.pin_delivered) or None) if _order_is_code_section(order) else None
+        notify_order_completed(order, order.package, order.game, pin_code=rev_code)
     except Exception:
         pass
     return {
