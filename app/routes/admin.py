@@ -948,6 +948,7 @@ def logout():
     session.pop('admin_2fa_pending_at', None)
     session.pop('admin_totp_pending_secret', None)
     lock_codes_session()
+    lock_account_passwords()
     logout_user()
     return redirect(url_for('admin_bp.login'))
 
@@ -963,6 +964,7 @@ def official_profile_enter():
         return redirect(url_for('admin_bp.dashboard'))
     session.pop(STOCK_PINS_SESSION_KEY, None)
     lock_codes_session()
+    lock_account_passwords()
     remember_admin_return(current_user)
     if not login_user(user):
         clear_admin_return()
@@ -6851,6 +6853,59 @@ def _generate_temp_password(length=10):
     return ''.join(secrets.choice(TEMP_PASSWORD_ALPHABET) for _ in range(length))
 
 
+# ── Cambio de contraseñas de clientes (sección con 2FA propia) ───────────────
+# No basta con la sesión del admin: para entrar a esta sección se vuelve a pedir
+# el código de Google Authenticator. La marca dura 15 minutos y se borra al
+# cerrar sesión o al entrar al perfil oficial.
+ACCOUNT_PASSWORDS_SESSION_KEY = 'admin_account_passwords_unlocked_at'
+ACCOUNT_PASSWORDS_UNLOCK_SECONDS = 15 * 60
+
+
+def mark_account_passwords_unlocked():
+    session[ACCOUNT_PASSWORDS_SESSION_KEY] = int(time.time())
+
+
+def lock_account_passwords():
+    session.pop(ACCOUNT_PASSWORDS_SESSION_KEY, None)
+
+
+def account_passwords_unlocked():
+    try:
+        stamped = int(session.get(ACCOUNT_PASSWORDS_SESSION_KEY) or 0)
+    except (TypeError, ValueError):
+        return False
+    return bool(stamped) and (time.time() - stamped) < ACCOUNT_PASSWORDS_UNLOCK_SECONDS
+
+
+def _safe_admin_next(value, fallback):
+    """Solo permite volver a una pantalla del admin (evita redirecciones abiertas)."""
+    value = (value or '').strip()
+    if value == '/admin' or value.startswith('/admin/'):
+        return value
+    return fallback
+
+
+def _set_account_password(user, mode, raw_password):
+    """Cambia la clave y devuelve (nueva_clave, error). No guarda la clave en sesión."""
+    if mode == 'generate':
+        new_password = _generate_temp_password()
+    else:
+        new_password = (raw_password or '').strip()
+        error = validate_new_password(new_password, None, username=user.username, email=user.email)
+        if error:
+            return None, error
+    user.set_password(new_password)
+    db.session.commit()
+    try:
+        current_app.logger.info(
+            'ADMIN_ACCOUNT_PASSWORD_RESET admin=%s user_id=%s mode=%s',
+            _safe_log_value(current_user.username, 80), user.id, mode,
+        )
+    except Exception:
+        pass
+    return new_password, ''
+
+
 def _like_pattern(text):
     escaped = text.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
     return f'%{escaped}%'
@@ -6934,7 +6989,149 @@ def _render_account_detail(user, temp_password=None, status=200):
         points_balance=account_points.balance(user.id),
         points_log=account_points.recent_log(user.id, 10),
         points_max=account_points.MAX_POINTS_PER_MOVE,
+        account_passwords_unlocked=account_passwords_unlocked(),
     ), status
+
+
+@admin_bp.route('/cuentas/claves')
+@login_required
+def account_passwords():
+    """Sección aparte para restablecer contraseñas de clientes.
+
+    Si la sesión no pasó el código de Google Authenticator, solo se muestra el
+    formulario del código: los datos de las cuentas no se cargan hasta entrar.
+    """
+    next_url = _safe_admin_next(
+        request.args.get('next'), url_for('admin_bp.account_passwords')
+    )
+    if not account_passwords_unlocked():
+        return render_template(
+            'admin/account_passwords_unlock.html',
+            next_url=next_url,
+            totp_enabled=bool(getattr(current_user, 'totp_enabled', False)),
+        )
+
+    search = (request.args.get('q') or '').strip()[:100]
+    query = User.query.filter(User.account_kind == 'registered')
+    if search:
+        like = _like_pattern(search)
+        conditions = [
+            User.username.ilike(like, escape='\\'),
+            User.email.ilike(like, escape='\\'),
+            User.contact_email.ilike(like, escape='\\'),
+            User.account_identifier.ilike(like, escape='\\'),
+        ]
+        if search.isdigit() and len(search) <= 9:
+            conditions.append(User.id == int(search))
+        query = query.filter(or_(*conditions))
+
+    total = query.count()
+    total_pages = max(1, (total + ACCOUNTS_PAGE_SIZE - 1) // ACCOUNTS_PAGE_SIZE)
+    page = min(max(request.args.get('page', type=int) or 1, 1), total_pages)
+    rows = (
+        query.order_by(User.created_at.desc(), User.id.desc())
+        .offset((page - 1) * ACCOUNTS_PAGE_SIZE)
+        .limit(ACCOUNTS_PAGE_SIZE)
+        .all()
+    )
+    return render_template(
+        'admin/account_passwords.html',
+        rows=rows,
+        search_query=search,
+        current_page=page,
+        total_pages=total_pages,
+        page_numbers=list(range(max(1, page - 2), min(total_pages, page + 2) + 1)),
+        total=total,
+        start_index=((page - 1) * ACCOUNTS_PAGE_SIZE) + 1 if total else 0,
+        end_index=min(page * ACCOUNTS_PAGE_SIZE, total) if total else 0,
+        unlock_seconds=ACCOUNT_PASSWORDS_UNLOCK_SECONDS // 60,
+    )
+
+
+@admin_bp.route('/cuentas/claves/desbloquear', methods=['POST'])
+@login_required
+def account_passwords_unlock():
+    """Pide el código de Google Authenticator para entrar a cambiar claves."""
+    if current_user.__class__.__name__ != 'AdminUser':
+        return redirect(url_for('main_bp.index'))
+    next_url = _safe_admin_next(
+        request.form.get('next'), url_for('admin_bp.account_passwords')
+    )
+    if not current_user.totp_enabled:
+        flash('Activa Google Authenticator para poder cambiar contraseñas.', 'warning')
+        return redirect(url_for('admin_bp.totp_setup'))
+    if not check_rate_limit(f'account_passwords_unlock:{client_ip()}', 10, 5 * 60):
+        flash('Demasiados intentos. Espera unos minutos.', 'danger')
+        return redirect(next_url)
+    code = (request.form.get('code') or '').strip()
+    ok, counter = totp_utils.verify_code(
+        current_user.totp_secret, code, current_user.totp_last_counter or 0
+    )
+    if not ok:
+        flash('Código incorrecto o ya usado. Inténtalo de nuevo.', 'danger')
+        return redirect(next_url)
+    current_user.totp_last_counter = counter
+    db.session.commit()
+    mark_account_passwords_unlocked()
+    flash(
+        f'Verificado. Puedes cambiar contraseñas por {ACCOUNT_PASSWORDS_UNLOCK_SECONDS // 60} minutos.',
+        'success',
+    )
+    return redirect(next_url)
+
+
+@admin_bp.route('/cuentas/claves/bloquear', methods=['POST'])
+@login_required
+def account_passwords_lock():
+    lock_account_passwords()
+    flash('Sección de contraseñas bloqueada.', 'info')
+    return redirect(url_for('admin_bp.account_passwords'))
+
+
+@admin_bp.route('/cuentas/claves/<int:user_id>')
+@login_required
+def account_password_form(user_id):
+    if not account_passwords_unlocked():
+        flash('Verifica el código de Google Authenticator para cambiar contraseñas.', 'warning')
+        return redirect(url_for(
+            'admin_bp.account_passwords',
+            next=url_for('admin_bp.account_password_form', user_id=user_id),
+        ))
+    user = _account_or_404(user_id)
+    if not user.is_registered_account:
+        flash('Esa cuenta entra con Google y no tiene contraseña.', 'warning')
+        return redirect(url_for('admin_bp.account_passwords'))
+    return render_template('admin/account_password_form.html', account=user)
+
+
+@admin_bp.route('/cuentas/claves/<int:user_id>', methods=['POST'])
+@login_required
+def account_password_reset(user_id):
+    if not account_passwords_unlocked():
+        flash('Verifica el código de Google Authenticator para cambiar contraseñas.', 'warning')
+        return redirect(url_for(
+            'admin_bp.account_passwords',
+            next=url_for('admin_bp.account_password_form', user_id=user_id),
+        ))
+    user = _account_or_404(user_id)
+    if not user.is_registered_account:
+        flash('Esa cuenta entra con Google y no tiene contraseña.', 'warning')
+        return redirect(url_for('admin_bp.account_passwords'))
+    if not check_rate_limit(f'account_password_reset:{client_ip()}', 30, 60):
+        flash('Demasiados cambios seguidos. Espera un momento.', 'danger')
+        return redirect(url_for('admin_bp.account_password_form', user_id=user.id))
+
+    mode = 'generate' if request.form.get('mode') == 'generate' else 'manual'
+    new_password, error = _set_account_password(user, mode, request.form.get('new_password'))
+    if error:
+        flash(error, 'danger')
+        return redirect(url_for('admin_bp.account_password_form', user_id=user.id))
+    return render_template(
+        'admin/account_password_result.html',
+        account=user,
+        new_password=new_password,
+        generated=(mode == 'generate'),
+    )
 
 
 @admin_bp.route('/cuentas/<int:user_id>')
@@ -6997,22 +7194,23 @@ def account_update(user_id):
 @login_required
 def account_password(user_id):
     """Restablece la contraseña de quien la olvidó: el admin escribe una nueva o genera una temporal."""
+    if not account_passwords_unlocked():
+        flash('Verifica el código de Google Authenticator para cambiar contraseñas.', 'warning')
+        return redirect(url_for(
+            'admin_bp.account_passwords',
+            next=url_for('admin_bp.account_detail', user_id=user_id),
+        ))
     user = _account_or_404(user_id)
     if not user.is_registered_account:
         flash('Esa cuenta entra con Google y no tiene contraseña.', 'warning')
         return redirect(url_for('admin_bp.account_detail', user_id=user.id))
 
-    if request.form.get('mode') == 'generate':
-        new_password = _generate_temp_password()
-    else:
-        new_password = (request.form.get('new_password') or '').strip()
-        error = validate_new_password(new_password, None, username=user.username, email=user.email)
-        if error:
-            flash(error, 'danger')
-            return redirect(url_for('admin_bp.account_detail', user_id=user.id))
+    mode = 'generate' if request.form.get('mode') == 'generate' else 'manual'
+    new_password, error = _set_account_password(user, mode, request.form.get('new_password'))
+    if error:
+        flash(error, 'danger')
+        return redirect(url_for('admin_bp.account_detail', user_id=user.id))
 
-    user.set_password(new_password)
-    db.session.commit()
     # Se muestra UNA vez, directamente en la respuesta (no se guarda en la sesión ni en ningún mensaje guardado).
     return _render_account_detail(user, temp_password=new_password)
 

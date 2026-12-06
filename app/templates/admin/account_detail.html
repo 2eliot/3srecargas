@@ -79,19 +79,28 @@
     <div class="card-header"><h3>Contraseña</h3></div>
     <div style="padding:0 20px 20px;">
         {% if account.is_registered_account %}
-        <p class="form-hint" style="margin:0 0 14px;">Si la persona olvidó su contraseña, escribe una nueva o genera una temporal. La contraseña actual no se puede ver (se guarda cifrada).</p>
+        <p class="form-hint" style="margin:0 0 14px;">Si la persona olvidó su contraseña, escribe una nueva o genera una temporal. La contraseña actual no se puede ver (se guarda protegida).</p>
+        {% if account_passwords_unlocked %}
         <form method="POST" action="{{ url_for('admin_bp.account_password', user_id=account.id) }}" style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin-bottom:14px;">
             <input type="hidden" name="mode" value="manual">
             <div class="form-group" style="margin:0;flex:1 1 240px;">
                 <label for="accNewPassword">Nueva contraseña (mínimo 8 caracteres)</label>
                 <input type="text" id="accNewPassword" name="new_password" minlength="8" maxlength="128" required autocomplete="off">
             </div>
-            <button type="submit" class="btn-primary" style="height:40px;" onclick="return confirm('¿Cambiar la contraseña de esta cuenta?')">Cambiar contraseña</button>
+            <button type="submit" class="btn-primary" style="height:40px;" onclick="return confirm('¿Cambiar la contraseña de esta cuenta? La anterior dejará de servir.')">Cambiar contraseña</button>
         </form>
         <form method="POST" action="{{ url_for('admin_bp.account_password', user_id=account.id) }}">
             <input type="hidden" name="mode" value="generate">
             <button type="submit" class="btn-sm btn-outline" onclick="return confirm('Se creará una contraseña temporal y la anterior dejará de servir. ¿Continuar?')">Generar contraseña temporal</button>
         </form>
+        {% else %}
+        <div class="flash flash-warning" style="margin:0;line-height:1.6;">
+            Para cambiar la contraseña, primero verifica el <b>código de Google Authenticator</b>.
+            <div style="margin-top:10px;">
+                <a href="{{ url_for('admin_bp.account_passwords', next=url_for('admin_bp.account_detail', user_id=account.id)) }}" class="btn-primary">🔐 Verificar y cambiar contraseña</a>
+            </div>
+        </div>
+        {% endif %}
         {% else %}
         <p class="form-hint" style="margin:0;">Esta cuenta entra con Google, por eso no tiene contraseña. Si no puede entrar, el problema es de su cuenta de Google.</p>
         {% endif %}

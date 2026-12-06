@@ -4,6 +4,7 @@
 
 {% block content %}
 <p style="margin:0 0 12px;text-align:right;display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
+    <a href="{{ url_for('admin_bp.account_passwords') }}" class="btn-sm btn-primary">🔑 Cambiar contraseñas (2 pasos)</a>
     <a href="{{ url_for('admin_bp.profile_frames') }}" class="btn-sm btn-outline">🖼 Tienda de marcos</a>
     <a href="{{ url_for('admin_bp.account_social_settings') }}" class="btn-sm btn-outline">⚙ Ajustes de perfiles (niveles, insignias, me gusta)</a>
 </p>
