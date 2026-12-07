@@ -101,8 +101,9 @@ from ..utils.order_refunds import (
 )
 from ..utils.order_states import REFUNDABLE_STATUSES
 from ..utils.order_processing import (
-    PROVIDER_LABELS, approve_order, delivery_reset_blocker, force_approve_order_manually, get_revendedores_env,
-    process_affiliate_commission, process_order_delivery,
+    PROVIDER_LABELS, approve_order, delivery_reset_blocker, force_approve_order_manually,
+    get_order_backup_provider, get_order_effective_provider, get_revendedores_env,
+    manual_backup_blocker, process_affiliate_commission, process_order_delivery,
 )
 from ..utils.central_one import (
     CentralOneError, CentralOneUnknown, attach_delivered_codes, fetch_balance as fetch_central_one_balance,
@@ -1897,6 +1898,19 @@ def order_detail(order_id):
             'cost': str(sum(costs, Decimal('0')).quantize(Decimal('0.0001'))) if costs else '',
         }
 
+    # Botón de emergencia para aprobar con el segundo proveedor cuando el
+    # principal está tardando. El aviso de posible recarga doble va en el modal.
+    backup_provider = get_order_backup_provider(order)
+    current_provider = get_order_effective_provider(order)
+    backup_blocker = manual_backup_blocker(order) if order.status == 'pending' else ''
+    can_approve_backup = bool(
+        order.status == 'pending'
+        and backup_provider
+        and current_provider != backup_provider
+        and not backup_blocker
+        and not order.is_paused
+    )
+
     # Central One ya entregó pero el código nunca llegó a la orden (llave sin el
     # permiso «ver códigos», o una orden de antes de que la tienda los pidiera).
     can_fetch_codes = bool(
@@ -1957,6 +1971,11 @@ def order_detail(order_id):
         prize_label=prize_label,
         codes_unlocked=codes_are_unlocked,
         admin_code=admin_code,
+        backup_provider=backup_provider,
+        backup_provider_label=PROVIDER_LABELS.get(backup_provider, ''),
+        current_provider=current_provider,
+        backup_blocker=backup_blocker,
+        can_approve_backup=can_approve_backup,
     )
 
 
@@ -2301,6 +2320,56 @@ def order_approve(order_id):
             delete_uploaded_file(delivery_proof_path)
         flash('Ocurrió un error interno al aprobar la orden. Revisa el log del servidor para el detalle.', 'danger')
         return redirect(redirect_target)
+
+
+@admin_bp.route('/orders/<int:order_id>/approve-backup', methods=['POST'])
+@login_required
+def order_approve_backup(order_id):
+    """Aprueba una orden a mano con el proveedor de respaldo.
+
+    Es el botón de emergencia para cuando el principal tarda demasiado. Puede
+    provocar una recarga doble si el principal ya la estaba procesando; por eso
+    exige la confirmación explícita del aviso.
+    """
+    order = Order.query.get_or_404(order_id)
+    redirect_target = url_for('admin_bp.order_detail', order_id=order.id)
+    if order.status != 'pending':
+        flash('Solo se pueden aprobar con el respaldo órdenes pendientes.', 'warning')
+        return redirect(redirect_target)
+    if request.form.get('confirm_risk') != '1':
+        flash('Debes marcar que entiendes el riesgo de una recarga doble antes de continuar.', 'warning')
+        return redirect(redirect_target)
+
+    backup = get_order_backup_provider(order)
+    if not backup:
+        flash('Este paquete no tiene un proveedor de respaldo configurado con su mapeo.', 'warning')
+        return redirect(redirect_target)
+    if get_order_effective_provider(order) == backup:
+        flash(f'Esta orden ya está con {PROVIDER_LABELS.get(backup, backup)}. Usa el botón normal "Aprobar Orden".', 'info')
+        return redirect(redirect_target)
+    blocker = manual_backup_blocker(order)
+    if blocker:
+        flash(f'No se puede aprobar con el respaldo: {blocker}. Revisa la orden a mano.', 'danger')
+        return redirect(redirect_target)
+
+    try:
+        result = approve_order(order, force_provider=backup)
+        flash(result['message'], result['category'])
+        try:
+            current_app.logger.info(
+                'ADMIN_ORDER_APPROVE_BACKUP admin=%s order=%s provider=%s ok=%s',
+                _safe_log_value(current_user.username, 80), order.order_number, backup, bool(result.get('ok')),
+            )
+        except Exception:
+            pass
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception(
+            'Error al aprobar con el respaldo la orden %s',
+            getattr(order, 'id', None),
+        )
+        flash('Ocurrió un error interno al aprobar con el respaldo. Revisa el log del servidor.', 'danger')
+    return redirect(redirect_target)
 
 
 @admin_bp.route('/orders/<int:order_id>/force-approve', methods=['POST'])

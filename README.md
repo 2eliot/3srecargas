@@ -337,6 +337,8 @@ Un paquete con mapeo se recarga por API con **uno de dos proveedores**. En **Adm
 
 **Interruptor manual de respaldo** (arriba del mapeo): activa que las **órdenes nuevas** prueben primero el proveedor de respaldo de cada paquete. Solo cambia los paquetes que tengan un respaldo configurado con su mapeo activo; los demás siguen con su proveedor actual. Las órdenes que ya empezaron con un proveedor lo conservan hasta terminar, para no entregar dos veces. El estado vive en `Setting.provider_use_backup` y se consulta/cambia en `/admin/providers/backup-switch`; no se puede activar si no hay ningún respaldo listo.
 
+**Aprobar una orden con el respaldo (emergencia):** en el detalle de una orden pendiente con respaldo configurado aparece **⚡ Aprobar con &lt;proveedor&gt; (respaldo)**. Antes de mandarla pide marcar un aviso: si el principal ya estaba procesando esa misma orden, el cliente podría recibir la recarga **dos veces**. El servidor exige `confirm_risk=1`, bloquea si ya hay una recarga confirmada, un código entregado o un PIN reservado, y deja nota `[Admin] Aprobación manual con el respaldo...`. Si el respaldo falla, la orden **no vuelve sola** al principal; queda pendiente para que el admin decida. Ruta: `/admin/orders/<id>/approve-backup`.
+
 Reglas que evitan recargar dos veces (cada recarga repetida es dinero perdido):
 
 - Nunca se pasa al respaldo si hay duda de que el principal ya recargó (timeout, error de red, "procesando" sin confirmar).

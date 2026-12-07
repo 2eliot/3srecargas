@@ -619,6 +619,28 @@
             <button type="button" class="btn-primary approve-btn" onclick="document.getElementById('approveModal').style.display='flex'">✓ Aprobar Orden</button>
             {% endif %}
         </form>
+        {% if backup_provider and current_provider != backup_provider %}
+            {% if can_approve_backup %}
+            <button type="button" class="btn-primary" style="background:#f59e0b;border-color:#f59e0b;color:#111"
+                    onclick="document.getElementById('backupApproveModal').style.display='flex'">
+                ⚡ Aprobar con {{ backup_provider_label }} (respaldo)
+            </button>
+            {% elif backup_blocker %}
+            <button type="button" class="btn-primary" disabled
+                    title="No disponible: {{ backup_blocker }}"
+                    style="background:#f59e0b;border-color:#f59e0b;color:#111;opacity:.45;cursor:not-allowed">
+                ⚡ Aprobar con {{ backup_provider_label }} (respaldo)
+            </button>
+            {% elif order.is_paused %}
+            <button type="button" class="btn-primary" disabled
+                    title="La orden está en pausa: reanúdala primero"
+                    style="background:#f59e0b;border-color:#f59e0b;color:#111;opacity:.45;cursor:not-allowed">
+                ⚡ Aprobar con {{ backup_provider_label }} (respaldo)
+            </button>
+            {% endif %}
+        {% elif backup_provider and current_provider == backup_provider %}
+        <span class="badge badge-warning">Ya está con {{ backup_provider_label }} (respaldo)</span>
+        {% endif %}
         <button class="btn-danger-solid" onclick="document.getElementById('rejectModal').style.display='flex'">
             ✕ Rechazar Orden
         </button>
@@ -642,6 +664,11 @@
         💸 <strong>Devolución</strong>: le devuelves al cliente el total que pagó. La orden pasa a "Devuelta" y su pago queda quemado (no se puede usar en otra orden).
         Antes de guardar, el sistema confirma con el proveedor que la recarga NO se entregó.
     </small>
+    <small style="display:block;margin-top:8px;color:var(--text-muted);font-size:11px">
+        ⚡ <strong>Aprobar con respaldo</strong>: manda la orden al segundo proveedor sin esperar al principal.
+        Úsalo solo si el principal está tardando demasiado. <strong>Puede recargarse dos veces</strong> si el principal
+        ya estaba procesando la orden; el aviso te lo recuerda antes de confirmar.
+    </small>
 
     <div style="margin-top:18px;padding-top:16px;border-top:1px dashed var(--border-color)">
         <button type="button" class="btn-sm" style="background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.5);color:#f59e0b" onclick="document.getElementById('forceApproveModal').style.display='flex'">
@@ -662,6 +689,34 @@
             <button type="button" onclick="document.getElementById('approveModal').style.display='none'" class="btn-secondary">Cancelar</button>
             <button type="button" class="btn-primary" id="approveModalConfirmBtn">✓ Sí, aprobar</button>
         </div>
+    </div>
+</div>
+
+<div class="modal-overlay" id="backupApproveModal" style="display:none">
+    <div class="modal-box">
+        <h3>⚠ Aprobar con el proveedor de respaldo</h3>
+        <p class="form-hint" style="margin-top:10px;line-height:1.6">
+            Vas a mandar la orden <strong>#{{ order.order_number }}</strong> a
+            <strong>{{ backup_provider_label }}</strong> sin esperar al proveedor principal.
+        </p>
+        <div class="flash flash-warning" style="margin:14px 0;line-height:1.6">
+            <strong>Riesgo de recarga doble:</strong> si el proveedor principal ya recibió esta orden y todavía
+            la está procesando (o no confirmó si la hizo), el cliente podría recibir la recarga
+            <strong>DOS VECES</strong>. Esto no se puede deshacer. Úsalo solo si prefieres entregar ahora
+            y asumir ese riesgo.
+        </div>
+        <form method="POST" action="{{ url_for('admin_bp.order_approve_backup', order_id=order.id) }}">
+            <label style="display:flex;align-items:flex-start;gap:9px;margin:12px 0 16px;font-size:13px;line-height:1.5;cursor:pointer">
+                <input type="checkbox" name="confirm_risk" value="1" required style="margin-top:3px;width:auto">
+                <span>Entiendo que la recarga puede hacerse dos veces y quiero continuar.</span>
+            </label>
+            <div class="modal-actions">
+                <button type="button" onclick="document.getElementById('backupApproveModal').style.display='none'" class="btn-secondary">Cancelar</button>
+                <button type="submit" class="btn-primary" style="background:#f59e0b;border-color:#f59e0b;color:#111">
+                    ⚡ Sí, aprobar con {{ backup_provider_label }}
+                </button>
+            </div>
+        </form>
     </div>
 </div>
 

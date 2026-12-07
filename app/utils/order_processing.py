@@ -190,6 +190,58 @@ def get_order_delivery_routes(order_obj):
         return []
 
 
+def get_order_backup_provider(order_obj):
+    """Código del proveedor de respaldo configurado y disponible para la orden, o ''."""
+    try:
+        if not order_obj or not order_obj.package_id:
+            return ''
+        plan = PackageDeliveryPlan.query.filter_by(store_package_id=int(order_obj.package_id)).first()
+        code = (plan.backup_provider or '').strip() if plan else ''
+        if code not in PROVIDER_LABELS:
+            return ''
+        return code if code in get_order_delivery_routes(order_obj) else ''
+    except Exception:
+        return ''
+
+
+def get_order_effective_provider(order_obj):
+    """Proveedor que la orden está usando o usaría primero si aún no empezó."""
+    try:
+        state = _load_delivery_state(order_obj)
+        provider = _state_provider(state)
+        if provider:
+            return provider
+        routes = get_order_delivery_routes(order_obj)
+        return routes[0] if routes else ''
+    except Exception:
+        return ''
+
+
+def manual_backup_blocker(order_obj):
+    """Motivo por el que NO se debe mandar a mano al respaldo, o ''.
+
+    A diferencia de `delivery_reset_blocker`, deja pasar los intentos en curso
+    o dudosos: ese es justo el caso del botón de emergencia (el principal tarda
+    y el admin decide entregar por el respaldo). Lo que sí bloquea es una
+    entrega YA confirmada, un código ya entregado o un PIN reservado.
+    """
+    try:
+        state = _load_delivery_state(order_obj)
+        steps = [s for s in (state.get('steps') or []) if isinstance(s, dict)]
+        delivered = sum(1 for s in steps if s.get('success'))
+        if delivered:
+            return f'ya tiene {delivered} recarga(s) confirmada(s) por el proveedor'
+        if state.get('success'):
+            return 'la orden ya figura como entregada'
+        if getattr(order_obj, 'pin_delivered', None):
+            return 'ya tiene un código entregado al cliente'
+        if Pin.query.filter_by(order_id=order_obj.id, is_used=False).first():
+            return 'hay un PIN reservado sin confirmar'
+        return ''
+    except Exception:
+        return 'no se pudo revisar el estado de la entrega'
+
+
 def _rev_step_was_ambiguous(step):
     """True si algún intento de este paso terminó sin saber si Revendedores
     recargó o no (timeout, error de red, "procesando" sin confirmar). Mientras
@@ -1060,7 +1112,7 @@ def _switch_provider(order, old, new, result, force):
     return new_result
 
 
-def process_order_delivery(order, base_state=None, force=False):
+def process_order_delivery(order, base_state=None, force=False, force_provider=None):
     """Punto de entrada de la entrega automática de una orden.
 
     Elige el proveedor (el principal del paquete, o el que ya esté trabajando
@@ -1115,6 +1167,46 @@ def process_order_delivery(order, base_state=None, force=False):
 
         state = _load_delivery_state(order)
         provider = _state_provider(state)
+
+        if force_provider:
+            wanted = str(force_provider or '').strip()
+            if wanted not in PROVIDER_LABELS or wanted not in routes:
+                return {
+                    'ok': False, 'changed': False, 'pending_verification': False,
+                    'message': (f'El proveedor de respaldo {PROVIDER_LABELS.get(wanted, wanted or "?")} '
+                                'no está configurado para este paquete.'),
+                    'category': 'danger',
+                }
+            if provider != wanted:
+                now_iso = datetime.utcnow().isoformat()
+                previous = provider or routes[0]
+                history = list(state.get('history') or [])
+                history.append({
+                    'provider': previous,
+                    'at': now_iso,
+                    'cause': 'manual_backup',
+                    'reason': 'Cambio manual del admin al proveedor de respaldo.',
+                    'steps': state.get('steps') or [],
+                })
+                state = {
+                    'provider': wanted,
+                    'manual_switch_from': previous,
+                    'manual_switch_at': now_iso,
+                    'manual_switch': True,
+                    'history': history[-3:],
+                }
+                order.automation_response = json.dumps(state)
+                note = (
+                    f'[Admin] Aprobación manual con el respaldo: '
+                    f'{PROVIDER_LABELS.get(previous, previous)} → {PROVIDER_LABELS[wanted]}. '
+                    'El admin confirmó el riesgo de una recarga doble.'
+                )
+                if note not in (order.notes or ''):
+                    order.notes = ((order.notes or '') + '\n' + note).strip()
+                order.updated_at = datetime.utcnow()
+                db.session.commit()
+                provider = wanted
+
         if provider and provider not in routes:
             if _state_has_activity(state):
                 return {
@@ -1132,7 +1224,12 @@ def process_order_delivery(order, base_state=None, force=False):
         result = _run_provider_engine(provider, order, base, force)
 
         tried = {provider} | {h.get('provider') for h in state.get('history') or [] if isinstance(h, dict)}
-        remaining = [code for code in routes[routes.index(provider) + 1:] if code not in tried] if provider in routes else []
+        if force_provider:
+            # Elección manual: si el respaldo falla, la orden NO vuelve sola al
+            # principal que el admin estaba evitando. El admin decide después.
+            remaining = []
+        else:
+            remaining = [code for code in routes[routes.index(provider) + 1:] if code not in tried] if provider in routes else []
         if remaining and _fallback_allowed(result) and _provider_configured(remaining[0]):
             return _switch_provider(order, provider, remaining[0], result, force)
         return result
@@ -1148,7 +1245,7 @@ def get_revendedores_env():
     return base_url, api_key, catalog_path, recharge_path
 
 
-def approve_order(order, delivery_proof_path=None):
+def approve_order(order, delivery_proof_path=None, force_provider=None):
     """Aprueba/completa una orden pendiente.
 
     Protegido con un lock por orden en la BD: dos disparadores casi
@@ -1193,7 +1290,7 @@ def approve_order(order, delivery_proof_path=None):
             }
         if order.is_paused:
             return paused_result(order)
-        return _approve_order_locked(order, delivery_proof_path=delivery_proof_path)
+        return _approve_order_locked(order, delivery_proof_path=delivery_proof_path, force_provider=force_provider)
     finally:
         release_lock(lock_key, lock_holder)
 
@@ -1486,7 +1583,20 @@ def _release_pin(pin):
         db.session.rollback()
 
 
-def _approve_order_locked(order, delivery_proof_path=None):
+def _approve_order_locked(order, delivery_proof_path=None, force_provider=None):
+    if force_provider:
+        # Aprobación manual con el respaldo: no se toca el stock de PINs ni el
+        # proveedor principal. El estado se escribe dentro del lock de entrega.
+        result = process_order_delivery(order, force=True, force_provider=force_provider)
+        if result:
+            return result
+        return {
+            'ok': False,
+            'changed': False,
+            'message': 'Este paquete no tiene una entrega automática configurada para usar el respaldo.',
+            'category': 'danger',
+        }
+
     package = order.package
     category_slug = (order.game.category.slug if order.game and order.game.category else '').lower()
     has_auto_route = bool(get_order_delivery_routes(order))
