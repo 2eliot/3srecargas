@@ -333,7 +333,9 @@ Es decir: marcar el paquete como automatizado y cargarle PINs es suficiente para
 Un paquete con mapeo se recarga por API con **uno de dos proveedores**. En **Admin → Juegos → Mapeo de proveedores** se elige, por paquete:
 
 - **Proveedor principal**: quien entrega ese paquete (con su propio catálogo de juegos y paquetes y la cantidad de recargas).
-- **Proveedor de respaldo** (opcional): el otro proveedor. Si el principal **confirma que no entregó nada** (sin saldo, sin stock, producto dado de baja, llave inválida o pedido fallido), la orden pasa sola al respaldo y queda anotado en las notas (`[Respaldo]`) y en el detalle de la orden.
+- **Proveedor de respaldo** (opcional): el otro proveedor. Si el principal **confirma que no entregó nada** (sin saldo, sin stock, producto dado de baja, llave inválida o pedido fallido), la orden pasa sola al respaldo y queda anotado en las notas (`[Respaldo]`) y en el detalle de la orden. Si eliges un respaldo pero no le agregas ningún paquete, el mapeo **no se guarda** y avisa (antes se descartaba en silencio).
+
+**Interruptor manual de respaldo** (arriba del mapeo): activa que las **órdenes nuevas** prueben primero el proveedor de respaldo de cada paquete. Solo cambia los paquetes que tengan un respaldo configurado con su mapeo activo; los demás siguen con su proveedor actual. Las órdenes que ya empezaron con un proveedor lo conservan hasta terminar, para no entregar dos veces. El estado vive en `Setting.provider_use_backup` y se consulta/cambia en `/admin/providers/backup-switch`; no se puede activar si no hay ningún respaldo listo.
 
 Reglas que evitan recargar dos veces (cada recarga repetida es dinero perdido):
 

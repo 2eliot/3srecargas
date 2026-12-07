@@ -82,6 +82,7 @@ from ..utils.code_crypto import (
     lock_codes as lock_codes_session, mark_codes_unlocked,
 )
 from ..utils.ip_geo import get_cached_geo_many, get_geo, get_geo_many
+from ..utils.provider_switch import backup_enabled, set_backup_enabled
 from ..utils.prize_labels import order_prize_label, order_prize_labels
 from ..utils.minigames import (
     get_minigame_slot_defs,
@@ -6064,6 +6065,77 @@ def _json_dict(text):
     return value if isinstance(value, dict) else {}
 
 
+def _provider_backup_switch_stats():
+    """Cuántos paquetes tienen un respaldo realmente utilizable.
+
+    Un paquete cuenta como "con respaldo" solo si su plan apunta al otro
+    proveedor Y ese proveedor tiene un mapeo activo y automático para él. Así
+    el interruptor nunca promete un respaldo que no existe.
+    """
+    plans = PackageDeliveryPlan.query.all()
+    rev_ids = {
+        m.store_package_id
+        for m in RevendedoresItemMapping.query.filter_by(active=True, auto_enabled=True).all()
+    }
+    co_ids = {
+        m.store_package_id
+        for m in CentralOneItemMapping.query.filter_by(active=True, auto_enabled=True).all()
+    }
+    with_backup = 0
+    backup_configured = 0
+    for plan in plans:
+        code = (plan.backup_provider or '').strip()
+        if not code:
+            continue
+        backup_configured += 1
+        if code == 'revendedores' and plan.store_package_id in rev_ids:
+            with_backup += 1
+        elif code == 'centralone' and plan.store_package_id in co_ids:
+            with_backup += 1
+    total = len(plans)
+    return {
+        'enabled': backup_enabled(),
+        'with_backup': with_backup,
+        'without_backup': max(0, total - with_backup),
+        'backup_configured': backup_configured,
+        'total': total,
+    }
+
+
+@admin_bp.route('/providers/backup-switch', methods=['GET', 'POST'])
+@login_required
+def provider_backup_switch():
+    """Interruptor manual: las órdenes nuevas usan el respaldo si el paquete tiene uno."""
+    if request.method == 'GET':
+        return jsonify({'ok': True, **_provider_backup_switch_stats()})
+
+    data = request.get_json(silent=True) or request.form
+    raw_enabled = data.get('enabled')
+    if isinstance(raw_enabled, str):
+        enabled = raw_enabled.strip().lower() in {'1', 'true', 'on', 'yes', 'si', 'sí'}
+    else:
+        enabled = bool(raw_enabled)
+
+    stats = _provider_backup_switch_stats()
+    if enabled and not stats['with_backup']:
+        return jsonify({
+            'ok': False,
+            'error': ('No hay ningún paquete con respaldo configurado todavía. '
+                      'Primero elige el proveedor de respaldo y sus paquetes en el mapeo.'),
+            **stats,
+        }), 400
+
+    set_backup_enabled(enabled)
+    try:
+        current_app.logger.info(
+            'PROVIDER_BACKUP_SWITCH admin=%s enabled=%s with_backup=%s',
+            _safe_log_value(current_user.username, 80), enabled, stats['with_backup'],
+        )
+    except Exception:
+        pass
+    return jsonify({'ok': True, 'enabled': enabled, **_provider_backup_switch_stats()})
+
+
 @admin_bp.route('/revendedores/mapping-data', methods=['GET'])
 @login_required
 def revendedores_mapping_data():
@@ -6315,6 +6387,13 @@ def provider_mapping_save():
 
     primary = read_route('primary')
     backup = read_route('backup')
+    raw_backup = data.get('backup')
+    if isinstance(raw_backup, dict) and str(raw_backup.get('provider') or '').strip() and not backup:
+        return jsonify({
+            'ok': False,
+            'error': ('Elegiste un proveedor de respaldo pero no le agregaste ningún paquete. '
+                      'Agrega al menos uno o pon "Sin respaldo".'),
+        }), 400
     if backup and not primary:
         return jsonify({'ok': False, 'error': 'Elige primero el paquete del proveedor principal.'}), 400
     if primary and backup and primary['provider'] == backup['provider']:

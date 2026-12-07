@@ -25,6 +25,31 @@
 </style>
 
 <div style="max-width:980px;">
+  <div class="admin-card" style="margin-bottom:18px;border-color:#f59e0b;">
+    <div class="card-header">
+      <h3>Proveedor de respaldo para órdenes nuevas</h3>
+      <span id="backup-switch-badge" class="badge badge-inactive">Desactivado</span>
+    </div>
+    <div style="padding:0 20px 20px;">
+      <div class="switch-field" style="align-items:flex-start;">
+        <label class="switch-toggle" style="margin-top:3px;">
+          <input type="checkbox" id="backup-switch-input" role="switch" aria-describedby="backup-switch-hint backup-switch-counts">
+          <span class="switch-slider"></span>
+        </label>
+        <div>
+          <span class="switch-field-label">Usar el proveedor de respaldo en órdenes nuevas</span>
+          <span class="switch-field-hint" id="backup-switch-hint">Las órdenes nuevas usan el proveedor principal de cada paquete.</span>
+        </div>
+      </div>
+      <p id="backup-switch-counts" class="form-hint" style="margin:12px 0 0;line-height:1.6;">Consultando paquetes…</p>
+      <p class="map-note" style="margin:6px 0 0;line-height:1.5;">
+        Solo cambia los paquetes que tengan un <b>respaldo configurado</b> (proveedor + paquetes elegidos).
+        Los paquetes sin respaldo siguen con su proveedor actual. Las órdenes que ya empezaron
+        con un proveedor siguen con ese proveedor hasta terminar, para no entregar dos veces.
+      </p>
+    </div>
+  </div>
+
   <div style="display:flex; gap:10px; margin-bottom:20px; flex-wrap:wrap; align-items:center;">
     <button id="btn-sync-revendedores" class="map-btn primary">Sincronizar Revendedores</button>
     <button id="btn-sync-centralone" class="map-btn primary">Sincronizar Central One</button>
@@ -107,6 +132,11 @@
   const autoChk = $('rev-auto-chk');
   const btnSave = $('btn-rev-save');
   const balanceChip = $('co-balance');
+  const backupSwitch = $('backup-switch-input');
+  const backupBadge = $('backup-switch-badge');
+  const backupHint = $('backup-switch-hint');
+  const backupCounts = $('backup-switch-counts');
+  let backupStats = { enabled: false, with_backup: 0, without_backup: 0, total: 0 };
 
   // Desplegables con buscador: hay proveedores con cientos de paquetes y bajar por la lista es lentísimo.
   const searchable = (sel, placeholder) => { if (window.nxSearchableSelect) window.nxSearchableSelect(sel, { searchPlaceholder: placeholder || 'Escribe para buscar…' }); };
@@ -128,6 +158,74 @@
     $('toast-container').appendChild(d);
     setTimeout(() => d.remove(), 8000);
   }
+
+  function renderBackupSwitch(data) {
+    backupStats = data || backupStats;
+    const enabled = !!backupStats.enabled;
+    const withBackup = Number(backupStats.with_backup || 0);
+    const withoutBackup = Number(backupStats.without_backup || 0);
+    backupSwitch.checked = enabled;
+    backupBadge.textContent = enabled ? 'Activado' : 'Desactivado';
+    backupBadge.className = 'badge ' + (enabled ? 'badge-active' : 'badge-inactive');
+    backupHint.textContent = enabled
+      ? `Las órdenes nuevas usan el respaldo en ${withBackup} paquete(s).`
+      : 'Las órdenes nuevas usan el proveedor principal de cada paquete.';
+    backupCounts.textContent =
+      `${withBackup} paquete(s) con respaldo listo · ${withoutBackup} sin respaldo ` +
+      '(esos siguen con su proveedor actual).';
+  }
+
+  async function loadBackupSwitch() {
+    const res = await fetch('/admin/providers/backup-switch');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo consultar el interruptor');
+    renderBackupSwitch(data);
+  }
+
+  async function saveBackupSwitch(enabled) {
+    const res = await fetch('/admin/providers/backup-switch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo cambiar el interruptor');
+    renderBackupSwitch(data);
+    return data;
+  }
+
+  backupSwitch.addEventListener('change', async () => {
+    const want = !!backupSwitch.checked;
+    if (want && !Number(backupStats.with_backup || 0)) {
+      backupSwitch.checked = false;
+      toast('No hay ningún paquete con respaldo configurado todavía. Primero elige el proveedor de respaldo y sus paquetes en el mapeo.');
+      return;
+    }
+    const withBackup = Number(backupStats.with_backup || 0);
+    const withoutBackup = Number(backupStats.without_backup || 0);
+    const message = want
+      ? `Se usará el respaldo en las órdenes nuevas de ${withBackup} paquete(s). ` +
+        `${withoutBackup} paquete(s) sin respaldo seguirán con su proveedor actual. ¿Activar?`
+      : 'Las órdenes nuevas volverán a usar el proveedor principal de cada paquete. ' +
+        'Las que ya empezaron con respaldo siguen con respaldo hasta terminar. ¿Desactivar?';
+    if (!window.confirm(message)) {
+      backupSwitch.checked = !want;
+      return;
+    }
+    backupSwitch.disabled = true;
+    try {
+      await saveBackupSwitch(want);
+      toast(want
+        ? 'Respaldo activado para las órdenes nuevas.'
+        : 'Respaldo desactivado: las órdenes nuevas vuelven al proveedor principal.');
+    } catch (e) {
+      backupSwitch.checked = !want;
+      toast(e.message || 'No se pudo cambiar el interruptor');
+      loadBackupSwitch().catch(() => {});
+    } finally {
+      backupSwitch.disabled = false;
+    }
+  });
 
   // Los nombres vienen del proveedor: se escriben siempre como texto, nunca como HTML.
   function option(value, text) {
@@ -371,6 +469,9 @@
     if (!pkgId) throw new Error('Elige un paquete primero.');
     const primary = collect('primary');
     const backup = collect('backup');
+    if (backup && !backup.items.length) {
+      throw new Error('Elegiste un proveedor de respaldo pero no le agregaste ningún paquete. Agrega al menos uno o pon "Sin respaldo".');
+    }
     if (backup && backup.items.length && !(primary && primary.items.length)) {
       throw new Error('Elige primero el paquete del proveedor principal.');
     }
@@ -481,6 +582,7 @@
       await saveMapping();
       toast('Mapeo guardado');
       await reload();
+      await loadBackupSwitch().catch(() => {});
     } catch (e) {
       toast(e.message || 'Error al guardar');
     } finally {
@@ -490,6 +592,9 @@
 
   // Init
   fetchMappingData().then(loadBalance).catch(e => toast(e.message));
+  loadBackupSwitch().catch(e => {
+    backupCounts.textContent = 'No se pudo consultar el interruptor: ' + (e.message || 'error');
+  });
 })();
 </script>
 {% endblock %}

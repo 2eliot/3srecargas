@@ -15,6 +15,7 @@ from .minigames import ensure_minigame_opportunity
 from .notifications import notify_order_approved, notify_order_completed
 from .order_pause import order_paused_now, paused_result
 from .points import award_points_for_order
+from .provider_switch import backup_enabled
 
 # TTL del lock de aprobación por orden: cubre el peor caso realista (un
 # intento de VPS/Revendedores de 120s más margen) para que, si el worker
@@ -173,6 +174,12 @@ def get_order_delivery_routes(order_obj):
         }
         plan = PackageDeliveryPlan.query.filter_by(store_package_id=int(order_obj.package_id)).first()
         preferred = [plan.primary_provider, plan.backup_provider] if plan else [PROVIDER_REVENDEDORES, PROVIDER_CENTRALONE]
+
+        # Interruptor manual: las órdenes NUEVAS (sin proveedor guardado en su
+        # estado) prueban primero el respaldo. Solo aplica a paquetes que de
+        # verdad tengan un respaldo configurado; los demás siguen igual.
+        if plan and plan.backup_provider and backup_enabled():
+            preferred = [plan.backup_provider, plan.primary_provider]
 
         routes = []
         for code in preferred:
