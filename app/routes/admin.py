@@ -6073,13 +6073,19 @@ def _provider_backup_switch_stats():
     el interruptor nunca promete un respaldo que no existe.
     """
     plans = PackageDeliveryPlan.query.all()
-    rev_ids = {
-        m.store_package_id
-        for m in RevendedoresItemMapping.query.filter_by(active=True, auto_enabled=True).all()
-    }
+    rev_ids = set()
+    for mapping in RevendedoresItemMapping.query.filter_by(active=True, auto_enabled=True).all():
+        rows = list(mapping.items or [])
+        if rows:
+            if any(row.catalog_item for row in rows):
+                rev_ids.add(mapping.store_package_id)
+        elif mapping.catalog_item or mapping.catalog_item_2:
+            # Mapeo viejo, guardado antes del editor con cantidades.
+            rev_ids.add(mapping.store_package_id)
     co_ids = {
-        m.store_package_id
-        for m in CentralOneItemMapping.query.filter_by(active=True, auto_enabled=True).all()
+        mapping.store_package_id
+        for mapping in CentralOneItemMapping.query.filter_by(active=True, auto_enabled=True).all()
+        if any(row.catalog_item for row in (mapping.items or []))
     }
     with_backup = 0
     backup_configured = 0
