@@ -185,7 +185,16 @@ def get_order_delivery_routes(order_obj):
         for code in preferred:
             if available.get(code) and code not in routes:
                 routes.append(code)
-        return routes if plan else routes[:1]
+
+        # Una orden que YA empezó con un proveedor debe poder terminarlo aunque
+        # el mapeo del paquete cambie después (por ejemplo, al pasar el respaldo
+        # a principal). Si no, quedaría trabada esperando que el admin la revise.
+        state_provider = _state_provider(_load_delivery_state(order_obj))
+        if state_provider and available.get(state_provider) and state_provider not in routes:
+            routes.insert(0, state_provider)
+        if not plan:
+            return [state_provider] if state_provider and state_provider in routes else routes[:1]
+        return routes
     except Exception:
         return []
 
