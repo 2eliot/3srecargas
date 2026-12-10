@@ -200,15 +200,27 @@ def get_order_delivery_routes(order_obj):
 
 
 def get_order_backup_provider(order_obj):
-    """Código del proveedor de respaldo configurado y disponible para la orden, o ''."""
+    """Código del otro proveedor disponible para una orden, o ''.
+
+    Normalmente es el `backup_provider` del plan. Para una orden que ya empezó
+    con un proveedor que después salió del plan (por ejemplo, al pasar el
+    respaldo a principal), devuelve el otro proveedor disponible para que el
+    admin todavía pueda usar el botón de emergencia.
+    """
     try:
         if not order_obj or not order_obj.package_id:
             return ''
         plan = PackageDeliveryPlan.query.filter_by(store_package_id=int(order_obj.package_id)).first()
+        routes = get_order_delivery_routes(order_obj)
         code = (plan.backup_provider or '').strip() if plan else ''
-        if code not in PROVIDER_LABELS:
-            return ''
-        return code if code in get_order_delivery_routes(order_obj) else ''
+        if code in PROVIDER_LABELS and code in routes:
+            return code
+        current = _state_provider(_load_delivery_state(order_obj))
+        if current:
+            for route in routes:
+                if route != current and route in PROVIDER_LABELS:
+                    return route
+        return ''
     except Exception:
         return ''
 
