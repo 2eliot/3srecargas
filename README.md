@@ -118,6 +118,15 @@ Abre `http://localhost:5000`
 | Soporte | Bandeja en vivo: lista de chats a la izquierda y el chat abierto a la derecha |
 | Asistente IA | Botones y saludo del chat del cliente + asistente de IA con sus instrucciones |
 
+### Mantenimiento (manual y programado)
+
+El botón **Mantenimiento** del menú lateral abre una ventana con dos formas de apagar la tienda:
+
+- **Interruptor manual:** prende o apaga la pantalla de mantenimiento al instante (`maintenance_mode`). El panel admin sigue entrando siempre.
+- **Programación por fecha y hora de Venezuela:** se elige **Empieza** y **Termina** con `datetime-local` y se guarda en `settings` (`maintenance_schedule_start` / `maintenance_schedule_end`, formato `YYYY-MM-DDTHH:MM`). La tienda se apaga sola al llegar la hora de inicio y vuelve sola al llegar la hora de fin; la pantalla de mantenimiento avisa hasta cuándo vuelve. No hay cron ni tarea del sistema: se evalúa en cada visita (`app/utils/maintenance.py`), así que no depende de reinicios. **Quitar programación** borra la ventana sin tocar el interruptor manual.
+
+Rutas: `POST /admin/maintenance/toggle`, `POST /admin/maintenance/schedule` y `POST /admin/maintenance/schedule/clear`. Si una programación está activa, el admin lo ve en el estado del modal (“La tienda está en mantenimiento programado”) y el interruptor manual indica si además está prendido.
+
 ### Bandeja de soporte en vivo
 
 `/admin/soporte` es una pantalla dividida: a la izquierda la bandeja (buscador, filtros por etiqueta, pestañas **En atención / En espera / Resueltos** con su contador) y a la derecha el chat abierto, que se carga dentro de un `iframe` sin recargar la página. En pantallas angostas se ve una cosa a la vez, con botón para volver.
