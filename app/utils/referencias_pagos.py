@@ -229,6 +229,17 @@ def _claim_if_covers(order, digits, amount, bank, order_day):
     elif len(available) == 1:
         pago = available[0]
     else:
+        # El pago existe pero ya lo tomó otra orden/plataforma: se dice dónde
+        # para que el admin no pierda tiempo buscándolo.
+        used = [p for p in matches if str(p.get('estado') or '').lower() == 'usado']
+        if not available and used:
+            pago_usado = used[0]
+            uso = pago_usado.get('uso') if isinstance(pago_usado.get('uso'), dict) else None
+            where = describe_use(uso)
+            message = (f'El pago {info["de"]} de Bs {pago_usado.get("monto")} ya se usó en '
+                       f'{where or "otra orden"}. No se puede usar en esta orden.')
+            return _result(message, bank, ok=False, used_by=where,
+                           response={'codigo': 'usado', 'pago': pago_usado})
         return None
     try:
         paid = Decimal(str(pago.get('monto'))).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
