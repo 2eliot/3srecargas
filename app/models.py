@@ -2,7 +2,9 @@ from datetime import datetime
 import secrets
 from flask_sqlalchemy import SQLAlchemy
 from flask_login import UserMixin
+from sqlalchemy import event
 from werkzeug.security import generate_password_hash, check_password_hash
+from .utils.order_notes import stamp_note
 
 db = SQLAlchemy()
 
@@ -322,6 +324,30 @@ class Order(db.Model):
     @property
     def status_class(self):
         return self.STATUS_LABELS.get(self.status, (self.status, ''))[1]
+
+
+@event.listens_for(Order.notes, 'set', retval=True)
+def _stamp_order_notes(target, value, oldvalue, initiator):
+    """Pone la hora de Venezuela a cada nota nueva de la orden.
+
+    Las notas se guardan como un solo texto; cuando el código agrega una nota
+    (o crea la orden con notas), se sella solo la parte nueva. Al cargar una
+    orden de la base NO se vuelve a sellar (el evento `set` no corre en la
+    carga normal del ORM). Así todas las notas quedan con `[dd/mm/aaaa hh:mm:ss]`
+    sin tener que cambiar cada sitio que las escribe.
+    """
+    if value is None:
+        return value
+    new = str(value)
+    if not new.strip():
+        return value
+    old = str(oldvalue or '').strip()
+    if old and new.startswith(old):
+        added = new[len(old):].lstrip('\n')
+        if not added.strip():
+            return value
+        return old.rstrip() + '\n' + stamp_note(added)
+    return stamp_note(new)
 
 
 class OrderRefund(db.Model):
