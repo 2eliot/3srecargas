@@ -1352,6 +1352,41 @@ body.drawer-open { overflow: hidden; }
 .nx-store .discount-apply-feedback.is-success { color: #34d399; }
 .nx-store .discount-apply-feedback.is-error { color: #fb7185; }
 
+/* Código de ejemplo con botón "Usar", debajo de la casilla de descuento. */
+.nx-discount-example {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin: 8px 2px 0;
+    font-size: 12px;
+    color: rgba(255,255,255,.62);
+}
+.nx-discount-example strong {
+    color: #fff;
+    font-weight: 800;
+    letter-spacing: .06em;
+}
+.nx-discount-example-use {
+    border: 1px solid rgba(239,68,68,.55);
+    background: rgba(239,68,68,.12);
+    color: #fecaca;
+    font-size: 10.5px;
+    font-weight: 800;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    padding: 4px 12px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background .2s, border-color .2s, color .2s;
+}
+.nx-discount-example-use:hover,
+.nx-discount-example-use:focus-visible {
+    background: rgba(239,68,68,.28);
+    border-color: #ef4444;
+    color: #fff;
+}
+
 /* El cliente confundía esta casilla con la de la referencia de pago. */
 .nx-store .nx-discount-hint {
     font-size: 10.5px;

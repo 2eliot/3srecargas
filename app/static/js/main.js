@@ -3456,6 +3456,16 @@ window.nxDebug = function () {};
         });
     }
 
+    /* Código de ejemplo: rellena la casilla y lo aplica de una vez. */
+    var useExampleDiscountBtn = document.getElementById('useExampleDiscountBtn');
+    if (useExampleDiscountBtn && affInput) {
+        useExampleDiscountBtn.addEventListener('click', function () {
+            var exampleCode = (useExampleDiscountBtn.dataset.code || '3SRECARGAS').trim().toUpperCase();
+            affInput.value = exampleCode;
+            applyDiscountCode();
+        });
+    }
+
     if (discountInfoCloseBtn && discountInfoPopup) {
         discountInfoCloseBtn.addEventListener('click', closeDiscountInfoPopup);
         discountInfoPopup.addEventListener('click', function (evt) {
