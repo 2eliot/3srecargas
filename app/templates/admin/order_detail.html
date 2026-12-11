@@ -2,6 +2,17 @@
 {% block title %}Orden #{{ order.order_number }}{% endblock %}
 {% block page_title %}Orden #{{ order.order_number }}{% endblock %}
 
+{% macro note_line(line) -%}
+    {%- set close = line.find(']') -%}
+    {%- set is_time = line.startswith('[') and close == 20 and line[3] == '/' and line[6] == '/' and line[14] == ':' and line[17] == ':' -%}
+    {%- if is_time -%}
+        <span class="note-time-chip">{{ line[1:close] }}</span>
+        <span class="note-text">{{ line[close+1:]|trim }}</span>
+    {%- else -%}
+        <span class="note-text">{{ line }}</span>
+    {%- endif -%}
+{%- endmacro %}
+
 {% block content %}
 <div style="margin-bottom:14px">
     <a href="{{ url_for('admin_bp.orders') }}" class="btn-secondary" style="display:inline-flex;align-items:center;gap:6px;font-size:13px">
@@ -150,7 +161,7 @@
                 {% if used_flag and 'Ese pago ya fue usado' in line %}
                 {# "Pago ya usado": botón para ir directo a la orden donde el sistema detectó que ya cuenta este pago (sin buscarla a mano). #}
                 <span class="used-note-line">
-                    <span>{{ line }}</span>
+                    <span class="note-line">{{ note_line(line) }}</span>
                     {# CÓMO se usó ese pago en la otra orden (pago completo, primer pago parcial o pago restante) y de cuánto: así no hay que adivinar. #}
                     {% if used_flag.detail %}
                     <span class="used-note-detail">
@@ -170,7 +181,7 @@
                     </span>
                 </span>
                 {% else %}
-                <span>{{ line }}</span>
+                <span class="note-line">{{ note_line(line) }}</span>
                 {% endif %}
                 {% endif %}
                 {% endfor %}

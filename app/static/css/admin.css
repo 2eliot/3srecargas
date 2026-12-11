@@ -1172,6 +1172,56 @@ a.status-review-used:hover { background: linear-gradient(135deg, #f43f4f, #a3121
 .used-note-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 /* Frase que explica CÓMO se usó ese pago en la otra orden, con una etiqueta del tipo de uso. */
 .used-note-detail { font-size: 13px; line-height: 1.5; font-weight: 500; color: #fecaca; }
+
+/* Hora de cada nota: etiqueta tipo pastilla con un brillo suave. */
+.note-line {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+}
+.note-time-chip {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+    padding: 3px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(239,68,68,.45);
+    background: linear-gradient(110deg, #182234 0%, #26364d 42%, #3b4f6b 50%, #26364d 58%, #182234 100%);
+    background-size: 220% 100%;
+    color: #e5edf8;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: .04em;
+    line-height: 1.45;
+    white-space: nowrap;
+    box-shadow: 0 0 6px rgba(239,68,68,.18);
+    animation: note-time-shine 3.2s linear infinite, note-time-glow 2.6s ease-in-out infinite;
+}
+@keyframes note-time-shine {
+    0% { background-position: 180% 0; }
+    100% { background-position: -80% 0; }
+}
+@keyframes note-time-glow {
+    0%, 100% {
+        border-color: rgba(239,68,68,.45);
+        box-shadow: 0 0 6px rgba(239,68,68,.18);
+    }
+    50% {
+        border-color: rgba(255,80,80,.95);
+        box-shadow: 0 0 12px rgba(239,68,68,.55), inset 0 0 8px rgba(239,68,68,.12);
+    }
+}
+.note-text { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) {
+    .note-time-chip {
+        animation: none;
+        background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
+        border-color: rgba(239,68,68,.45);
+        box-shadow: 0 0 6px rgba(239,68,68,.18);
+    }
+}
 .used-role-chip {
     display: inline-block; margin-right: 6px; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 800; letter-spacing: .4px;
     border: 1px solid transparent; vertical-align: 1px;
