@@ -1358,7 +1358,7 @@ body.drawer-open { overflow: hidden; }
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
-    margin: 8px 2px 0;
+    margin: 4px 2px 18px;
     font-size: 12px;
     color: rgba(255,255,255,.62);
 }
@@ -1366,6 +1366,24 @@ body.drawer-open { overflow: hidden; }
     color: #fff;
     font-weight: 800;
     letter-spacing: .06em;
+    text-shadow: 0 0 5px rgba(239,68,68,.55), 0 0 12px rgba(239,68,68,.30);
+    animation: nx-discount-code-pulse 2.2s ease-in-out infinite;
+}
+@keyframes nx-discount-code-pulse {
+    0%, 100% {
+        color: #fff;
+        text-shadow: 0 0 4px rgba(239,68,68,.40), 0 0 10px rgba(239,68,68,.20);
+    }
+    50% {
+        color: #ffe4e6;
+        text-shadow: 0 0 7px rgba(255,60,60,.90), 0 0 16px rgba(239,68,68,.55), 0 0 26px rgba(239,68,68,.25);
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .nx-discount-example strong {
+        animation: none;
+        text-shadow: 0 0 6px rgba(239,68,68,.55);
+    }
 }
 .nx-discount-example-use {
     border: 1px solid rgba(239,68,68,.55);
