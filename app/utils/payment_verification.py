@@ -821,14 +821,15 @@ def verify_order_payment(order, force_reference=False):
 
 
 def verify_remainder_reference(order, reference):
-    """Verifica en Pabilo una referencia de un PAGO RESTANTE (el cliente
-    completó lo que le faltaba con un segundo pago/referencia distinta).
+    """Verifica un pago RESTANTE (el cliente completó lo que le faltaba con
+    un segundo pago/referencia distinta) en Pabilo o en Referencias
+    (Bancamiga).
 
     A diferencia de verify_order_payment, no compara el monto contra el
-    total de la orden: solo confirma que el pago existe en Pabilo, que no es
-    un duplicado de otra orden, y devuelve cuánto reportó Pabilo para ÉL. El
-    caller (complete-payment) es quien suma esto a lo ya confirmado antes y
-    decide si con eso ya se cubre la orden.
+    total de la orden: solo confirma que el pago existe, que no es un
+    duplicado de otra orden, y devuelve cuánto reportó para ÉL. El caller
+    (complete-payment) es quien suma esto a lo ya confirmado antes y decide
+    si con eso ya se cubre la orden.
     """
     reference = str(reference or '').strip()
     if not order or not reference:
@@ -843,6 +844,11 @@ def verify_remainder_reference(order, reference):
     payment_method = PaymentMethod.query.filter_by(code=(order.payment_method or '').strip().lower()).first()
     if not payment_method:
         return {'ok': False, 'verified': False, 'message': 'Método de pago no encontrado.'}
+
+    # Bancamiga completa el pago restante por Referencias; Pabilo usa su API.
+    from .referencias_pagos import is_referencias_method, verify_remainder_by_referencias
+    if is_referencias_method(payment_method):
+        return verify_remainder_by_referencias(order, reference)
 
     api_key = get_pabilo_api_key()
     if not api_key:
@@ -1209,16 +1215,17 @@ def apply_underpaid_verification(order, verification):
 
 
 def underpaid_payment_note(order, verification, missing=None):
-    """Nota de la orden cuando Pabilo confirma el pago pero no alcanza. Deja
-    escrito qué referencia quedó reservada: mientras la orden espera el
+    """Nota de la orden cuando el proveedor confirma el pago pero no alcanza.
+    Deja escrito qué referencia quedó reservada: mientras la orden espera el
     resto, ese pago no se puede usar en ninguna otra orden."""
     reference = str(order.payment_reference or verification.get('resolved_reference') or '').strip() or 'sin referencia'
     if missing is None:
         missing = verification.get('missing_amount')
     if isinstance(missing, Decimal):
         missing = missing.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    provider = verification.get('provider') or 'Pabilo'
     return (
-        f"[Pabilo] Pago ref {reference} verificado correctamente, pero está INCOMPLETO: "
+        f"[{provider}] Pago ref {reference} verificado correctamente, pero está INCOMPLETO: "
         f"llegó Bs {verification.get('reported_amount')} de Bs {verification.get('expected_amount')}. "
         f"Falta Bs {missing}. Esa referencia queda reservada para esta orden (no se puede usar en otra) "
         "mientras se espera el pago restante."

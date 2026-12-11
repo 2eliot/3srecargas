@@ -2425,7 +2425,7 @@
         if (text.indexOf('429') !== -1 || text.indexOf('demasiadas solicitudes') !== -1 || text.indexOf('too many requests') !== -1) {
             return 60000;
         }
-        return 30000;
+        return 6000;
     }
 
     function pollAutoVerify() {
@@ -2466,7 +2466,7 @@
             })
             .catch(function () {
                 paintFlowByStatus('pending', false);
-                window.setTimeout(pollAutoVerify, 45000);
+                window.setTimeout(pollAutoVerify, 15000);
             });
     }
 
@@ -2479,7 +2479,7 @@
     if (initialStatus !== 'pending' || initialAwaitingCompletion) {
         return;
     }
-    window.setTimeout(pollAutoVerify, 6000);
+    window.setTimeout(pollAutoVerify, 1000);
 })();
 </script>
 {% endif %}

@@ -90,19 +90,21 @@ checkout_bp = Blueprint('checkout_bp', __name__)
 
 # Límite de intentos automáticos por orden (1 al crearla + reintentos del
 # scheduler de recuperación en segundo plano, espaciados por el cooldown de
-# abajo). El botón manual del admin siempre puede reintentar (force=True)
-# sin importar este límite.
-AUTO_VERIFY_MAX_ATTEMPTS = 30
-AUTO_VERIFY_COOLDOWN_SECONDS = 60
+# abajo). Con 90 intentos cada 20 s la orden se sigue revisando ~30 minutos.
+# El botón manual del admin siempre puede reintentar (force=True) sin importar
+# este límite.
+AUTO_VERIFY_MAX_ATTEMPTS = 90
+AUTO_VERIFY_COOLDOWN_SECONDS = 20
 # Con el pago ya confirmado, cada cuánto se reintenta la ENTREGA (p. ej. si
 # el proveedor se quedó sin saldo). No se vuelve a preguntar a Pabilo.
 DELIVERY_RETRY_SECONDS = 5 * 60
-# La página de la orden pregunta cada 30 s. Lo que llega por la ruta pública
-# respeta este mínimo y este tope: sin ellos, un script podía consultar a
-# Pabilo sin parar (cada consulta gasta créditos y toma el lock global, así
-# que además frenaba la verificación de las órdenes de los demás).
-CUSTOMER_VERIFY_MIN_INTERVAL_SECONDS = 20
-CUSTOMER_VERIFY_MAX_ATTEMPTS = 120
+# La página de la orden pregunta cada pocos segundos mientras el cliente está
+# esperando. Lo que llega por la ruta pública respeta este mínimo y este tope:
+# sin ellos, un script podía consultar a Pabilo sin parar (cada consulta gasta
+# créditos y toma el lock global, así que además frenaba la verificación de las
+# órdenes de los demás). 300 intentos cada 6 s = ~30 minutos.
+CUSTOMER_VERIFY_MIN_INTERVAL_SECONDS = 6
+CUSTOMER_VERIFY_MAX_ATTEMPTS = 300
 
 # Topes por IP. El dueño pidió 3 por minuto y 30 por hora: bajan el flood sin
 # castigar a un cliente normal (varios clientes comparten IP en datos móviles).
@@ -376,7 +378,7 @@ def auto_verify_and_process_order(order, force=False, customer_request=False):
             return approval
 
         if verification.get('underpaid'):
-            # Pabilo SÍ confirmó que esta referencia existe (solo que el monto
+            # El proveedor SÍ confirmó que esta referencia existe (solo que el monto
             # no alcanza): queda guardada en la orden de inmediato para que
             # nadie la reuse en otra orden, y la orden pasa a esperar el pago
             # restante sin perder lo que ya se hubiera sumado antes.
@@ -414,6 +416,9 @@ def auto_verify_and_process_order(order, force=False, customer_request=False):
         verification['stop_polling'] = False
         if verification.get('rate_limited'):
             verification['next_retry_in_seconds'] = AUTO_VERIFY_COOLDOWN_SECONDS
+        elif customer_request:
+            # El cliente está mirando la página: se reintenta rápido.
+            verification['next_retry_in_seconds'] = CUSTOMER_VERIFY_MIN_INTERVAL_SECONDS
         else:
             verification['next_retry_in_seconds'] = AUTO_VERIFY_COOLDOWN_SECONDS
 
@@ -1404,7 +1409,7 @@ def checkout(package_id):
         # — solo un salto directo a "completada". Dejar la orden en
         # 'pending' al redirigir permite que esa pantalla anime los pasos
         # de verdad: el propio JS de la página empieza a hacer polling a
-        # /order/<n>/auto-verify a los 6s, y el scheduler en segundo plano
+        # /order/<n>/auto-verify a 1s, y el scheduler en segundo plano
         # (utils/order_scheduler.py) también la recoge en un rato aunque
         # el cliente cierre la pestaña.
 
@@ -1794,7 +1799,7 @@ def _reject_remainder(order, capture_path, reference, reason):
             os.remove(os.path.join(current_app.config['UPLOAD_FOLDER'], capture_path))
         except OSError:
             pass
-    note = f"[Pabilo] Pago restante RECHAZADO (ref: {reference or 'comprobante'}): {reason}"
+    note = f"[{_verification_provider_label(order)}] Pago restante RECHAZADO (ref: {reference or 'comprobante'}): {reason}"
     if note not in (order.notes or ''):
         order.notes = ((order.notes or '') + '\n' + note).strip()
     db.session.commit()
@@ -1803,10 +1808,10 @@ def _reject_remainder(order, capture_path, reference, reason):
 
 @checkout_bp.route('/order/<order_number>/complete-payment', methods=['POST'])
 def order_complete_payment(order_number):
-    """El cliente sube el pago RESTANTE cuando Pabilo detectó que el primer
-    pago no alcanzaba. Verifica solo esa referencia nueva y, si sumada a lo
-    ya confirmado cubre la orden, sigue el mismo camino que una verificación
-    normal (aprobación automática o revisión manual)."""
+    """El cliente sube el pago RESTANTE cuando el primer pago no alcanzaba.
+    Verifica solo esa referencia nueva (Pabilo o Referencias/Bancamiga) y, si
+    sumada a lo ya confirmado cubre la orden, sigue el mismo camino que una
+    verificación normal (aprobación automática o revisión manual)."""
     order = Order.query.filter_by(order_number=order_number).first_or_404()
 
     if order.status != 'pending' or not order.awaiting_payment_completion:
@@ -1814,6 +1819,8 @@ def order_complete_payment(order_number):
             'ok': False,
             'message': 'Esta orden no está esperando un pago restante.',
         }), 400
+
+    provider_label = _verification_provider_label(order)
 
     if (not check_rate_limit(f'complete_payment_order:{order.id}', COMPLETE_PAYMENT_PER_ORDER_PER_HOUR, 3600)
             or not check_rate_limit(f'complete_payment_ip:{client_ip()}', COMPLETE_PAYMENT_PER_IP_PER_HOUR, 3600)):
@@ -1913,7 +1920,7 @@ def order_complete_payment(order_number):
     order.paid_amount_bs = total_paid
     record_remainder_reference(order, order.remainder_reference, verification.get('verification_id'))
 
-    note = f"[Pabilo] Pago restante verificado: Bs {new_amount} (ref: {order.remainder_reference}). Total acumulado: Bs {total_paid}."
+    note = f"[{provider_label}] Pago restante verificado: Bs {new_amount} (ref: {order.remainder_reference}). Total acumulado: Bs {total_paid}."
     order.notes = ((order.notes or '') + '\n' + note).strip()
 
     expected_amount, amount_error = _get_expected_order_amount(order)
@@ -1934,7 +1941,7 @@ def order_complete_payment(order_number):
         # protegida en remainder_references).
         if still_missing is not None:
             still_note = (
-                f'[Pabilo] La orden sigue INCOMPLETA: falta Bs '
+                f'[{provider_label}] La orden sigue INCOMPLETA: falta Bs '
                 f'{still_missing.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)}. '
                 'Las referencias ya verificadas quedan reservadas para esta orden. Esperando el pago restante.'
             )
@@ -1953,7 +1960,7 @@ def order_complete_payment(order_number):
     # Se conserva el id del PRIMER pago (el del restante quedó en
     # remainder_verification_ids): así ninguno de los dos se puede reusar.
     order.payment_verification_id = order.payment_verification_id or verification.get('verification_id')
-    complete_note = '[Pabilo] Pago completado: el total acumulado ya cubre la orden.'
+    complete_note = f'[{provider_label}] Pago completado: el total acumulado ya cubre la orden.'
     if complete_note not in (order.notes or ''):
         order.notes = ((order.notes or '') + '\n' + complete_note).strip()
 
@@ -1961,7 +1968,7 @@ def order_complete_payment(order_number):
     if not auto_approve_allowed:
         ensure_minigame_opportunity(order)
         # Puntos y barra de Recarga Acumulada: al entregar o aprobar el pedido, no al verificar el pago (ver arriba).
-        manual_note = '[Pabilo] Orden manual: pago verificado sin aprobación automática.'
+        manual_note = f'[{provider_label}] Orden manual: pago verificado sin aprobación automática.'
         if manual_note not in (order.notes or ''):
             order.notes = ((order.notes or '') + '\n' + manual_note).strip()
         db.session.commit()

@@ -234,19 +234,26 @@ def _claim_if_covers(order, digits, amount, bank, order_day):
         paid = Decimal(str(pago.get('monto'))).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
     except (InvalidOperation, TypeError, ValueError):
         return None
-    covered, missing = _covers_order(order, paid)
-    if not covered:
-        return _result(f'El pago {info["de"]} existe pero es de Bs {paid} y la orden pide Bs {amount} (faltan Bs {missing}). '
-                       'No se aprueba sola: un operador la revisa a mano (botón «Asignar pago a mano»).', bank, ok=False)
     verification_id = f'{bank}:{pago["id"]}'
     if find_order_using_payment_id(verification_id, order.id) is not None:
         return None
+    # Se toma el pago en Referencias aunque no alcance: así queda reservado
+    # para esta orden y el cliente puede completar el resto sin que otro lo use.
     if not mine:
         _data, error = _referencias_call('POST', ASSIGN_PATH, bank, body={'pago_id': int(pago['id']), 'orden_id': str(order.order_number)},
                                          forbidden=_permission_message('Gestionar pagos', bank))
         if error:
-            return _result(f'El pago {info["de"]} de Bs {paid} cubre la orden (Bs {amount}), pero no se pudo tomar en Referencias: '
+            return _result(f'El pago {info["de"]} de Bs {paid} se encontró, pero no se pudo tomar en Referencias: '
                            f'{error}', bank, ok=False)
+    covered, missing = _covers_order(order, paid)
+    if not covered:
+        missing = (missing if missing is not None else (amount - paid)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        detail = (f'El pago {info["de"]} existe por Bs {paid} y la orden pide Bs {amount} '
+                  f'(faltan Bs {missing}). La orden queda esperando el pago restante.')
+        return _result(detail, bank, ok=True, verified=False, underpaid=True, verification_id=verification_id,
+                       is_new=not mine, expected_amount=str(amount), reported_amount=str(paid),
+                       missing_amount=str(missing), resolved_reference=str(pago.get('referencia') or '') or digits,
+                       resolved_reference_source='manual', note=detail, response={'codigo': 'asignado', 'pago': pago})
     extra = (paid - amount).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
     tolerance_pct = int((Decimal('1') - PABILO_MIN_ACCEPTANCE_RATIO) * 100)
     detail = (f'Pagó Bs {paid} y la orden era de Bs {amount} (Bs {extra} de más).' if extra >= 0 else
@@ -306,6 +313,7 @@ def verify_order_by_referencias(order):
         for day in ((None,) if len(candidate['digits'].lstrip('0')) >= 6 else short_days)
     ]
     skip = set()    # referencias que ya dieron una respuesta definitiva (no se prueba con otra fecha)
+    claim_checked = set()   # finales de 6 ya buscados en la lista durante este intento
     for candidate, day in attempts:
         if candidate['digits'] in skip:
             continue
@@ -375,6 +383,23 @@ def verify_order_by_referencias(order):
                 continue
 
         if code in RETRY_CODES or (not code and resp.status_code >= 500):
+            # Referencias responde "no_encontrado" también cuando el pago SÍ
+            # existe pero con otro monto (filtra por el monto exacto). Antes de
+            # darlo por ausente, se busca ese pago en la lista del banco y se
+            # aplica la misma tolerancia que con Pabilo. Así un pago con una
+            # diferencia pequeña (por la tasa) se toma solo en vez de quedar
+            # esperando a que un operador lo asigne a mano.
+            if code == 'no_encontrado':
+                claim_key = candidate['digits'][-6:]
+                if claim_key not in claim_checked:
+                    claim_checked.add(claim_key)
+                    claimed = _claim_if_covers(order, candidate['digits'], amount, bank, order_day)
+                    if claimed is not None:
+                        if claimed.get('verified'):
+                            return {**claimed, 'resolved_reference_source': candidate['source']}
+                        skip.add(candidate['digits'])
+                        manual_result = manual_result or {**claimed, 'response': safe}
+                        continue
             last_soft = _result(f'El pago todavía no aparece en {info["label"]} (Referencias). Se vuelve a intentar solo.', bank,
                                 response=safe)
             continue   # probar la otra fecha o la otra referencia, si hay
@@ -388,6 +413,115 @@ def verify_order_by_referencias(order):
 
     return (used_result or manual_result or last_soft
             or _result(f'No se pudo consultar una referencia {info["de"]} válida para esta orden.', bank, ok=False))
+
+
+def verify_remainder_by_referencias(order, reference):
+    """Verifica un pago RESTANTE de Bancamiga (el segundo pago con el que el
+    cliente completa lo que faltaba). No compara contra el total: solo
+    confirma que el pago existe en Referencias, lo reserva para esta orden
+    como `<orden>-R1` y devuelve cuánto trae. El caller suma el monto a lo ya
+    pagado y decide si la orden quedó cubierta."""
+    from .payment_verification import _remainder_payment_id_problem, _split_list
+    from .timezone import now_ve, to_ve
+
+    bank = order_bank(order) or DEFAULT_BANK
+    info = BANKS[bank]
+    base_url, api_key = get_referencias_env(bank)
+    if not base_url or not api_key:
+        return {'ok': False, 'verified': False,
+                'message': f'Falta la clave de Referencias {info["de"]} en el servidor ({info["config_key"]}).'}
+    digits = _digits(reference)
+    if len(digits.lstrip('0')) < REFERENCE_MIN_DIGITS:
+        return {'ok': False, 'verified': False,
+                'message': f'La referencia del pago restante debe tener al menos {REFERENCE_MIN_DIGITS} números.'}
+
+    order_day = (to_ve(order.created_at) or now_ve()).date()
+    days = {
+        order_day.isoformat(),
+        (order_day - timedelta(days=1)).isoformat(),
+        (order_day + timedelta(days=1)).isoformat(),
+        (to_ve(datetime.utcnow()) or now_ve()).date().isoformat(),
+    }
+    keys = []
+    for key in (digits, digits[-6:]):
+        if key and key not in keys:
+            keys.append(key)
+
+    candidates = []
+    seen = set()
+    for key in keys:
+        pagos, error = list_payments(q=key[-6:], por_pagina=20, bank=bank)
+        if error:
+            return {'ok': False, 'verified': False, 'message': error}
+        for pago in pagos:
+            if not isinstance(pago, dict) or pago.get('id') is None:
+                continue
+            pid = pago.get('id')
+            if pid in seen:
+                continue
+            ref_digits = _digits(pago.get('referencia'))
+            if not ref_digits.lstrip('0').endswith(key.lstrip('0')):
+                continue
+            if str(pago.get('fecha') or '')[:10] not in days:
+                continue
+            seen.add(pid)
+            candidates.append(pago)
+
+    other_problem = None
+    for pago in candidates:
+        verification_id = f'{bank}:{pago["id"]}'
+        problem = _remainder_payment_id_problem(order, verification_id, {'codigo': 'listado', 'pago': pago})
+        if problem:
+            if problem.get('same_payment'):
+                return problem
+            other_problem = other_problem or problem
+
+    # Un intento anterior ya lo asignó a esta orden pero la tienda no llegó a
+    # guardarlo (se cortó la respuesta): se reconoce y se da por verificado.
+    mine = [
+        p for p in candidates
+        if REMAINDER_SUFFIX_RE.search(str((p.get('uso') or {}).get('orden_id') or ''))
+        and REMAINDER_SUFFIX_RE.sub('', str((p.get('uso') or {}).get('orden_id') or '')) == str(order.order_number)
+    ]
+    available = [p for p in candidates if str(p.get('estado') or '').lower() == 'disponible']
+    if mine:
+        pago = mine[0]
+    elif len(available) == 1:
+        pago = available[0]
+    elif len(available) > 1:
+        return {'ok': False, 'verified': False,
+                'message': 'Hay más de un pago con esa referencia. Un operador lo revisa a mano.'}
+    else:
+        return other_problem or {
+            'ok': True, 'verified': False,
+            'message': 'El pago restante todavía no aparece en Referencias. Se vuelve a intentar.',
+        }
+
+    try:
+        amount = Decimal(str(pago.get('monto'))).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    except (InvalidOperation, TypeError, ValueError):
+        amount = None
+    if amount is None or amount <= 0:
+        return {'ok': False, 'verified': False,
+                'message': 'Referencias no informó un monto válido para ese pago.'}
+
+    verification_id = f'{bank}:{pago["id"]}'
+    if not mine:
+        orden_id = f'{order.order_number}-R{len(_split_list(order.remainder_verification_ids)) + 1}'
+        _data, error = _referencias_call('POST', ASSIGN_PATH, bank,
+                                         body={'pago_id': int(pago['id']), 'orden_id': orden_id},
+                                         forbidden=_permission_message('Gestionar pagos', bank))
+        if error:
+            return {'ok': False, 'verified': False,
+                    'message': f'El pago restante se encontró, pero no se pudo tomar en Referencias: {error}'}
+
+    reference_out = str(pago.get('referencia') or '').strip() or digits
+    return {
+        'ok': True, 'verified': True, 'verification_id': verification_id,
+        'reported_amount': str(amount), 'resolved_reference': reference_out,
+        'message': f'Pago restante verificado en {info["label"]} (Referencias). Monto: Bs {amount}.',
+        'response': {'codigo': 'asignado', 'pago': pago},
+    }
 
 
 # ─── Estado de la conexión (Admin → APIs) ────────────────────────────────────
