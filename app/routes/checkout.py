@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 from uuid import uuid4
 from flask import (
@@ -429,6 +430,30 @@ def auto_verify_and_process_order(order, force=False, customer_request=False):
         return verification
     finally:
         release_lock(PABILO_VERIFY_LOCK_KEY, lock_holder)
+
+
+def _start_immediate_payment_check(order_id, app):
+    """Primer chequeo del pago ~1 s después de crear la orden.
+
+    Antes, si el cliente cerraba la página o compraba desde el chat, la orden
+    esperaba al siguiente ciclo del scheduler (hasta ~20-40 s). Este hilo hace
+    la primera consulta enseguida; el scheduler sigue como respaldo.
+    """
+    def _run():
+        time.sleep(1)
+        try:
+            with app.app_context():
+                order = db.session.get(Order, order_id)
+                if order is not None and order.status == 'pending':
+                    auto_verify_and_process_order(order)
+        except Exception:
+            pass
+
+    threading.Thread(
+        target=_run,
+        daemon=True,
+        name=f'verify-order-{order_id}',
+    ).start()
 
 
 def find_existing_pending_order(package_id, payment_method, user_id=None, player_id=None, email=None):
@@ -1400,18 +1425,21 @@ def checkout(package_id):
             binance_codes = session.get('binance_codes') or {}
             binance_codes.pop(pkg_key, None)
             session['binance_codes'] = binance_codes
+        elif order_supports_background_payment_verification(order):
+            # Chequeo inmediato (Pabilo/Bancamiga): si el cliente cierra la
+            # página o compra desde el chat, no hay que esperar el tick del
+            # scheduler. El hilo espera 1 s para no frenar el redirect.
+            _start_immediate_payment_check(order.id, current_app._get_current_object())
         # No se llama a auto_verify_and_process_order aquí de forma síncrona
         # a propósito: cuando Pabilo confirma el pago casi al instante, la
         # verificación + recarga terminaban completándose ANTES del
         # redirect, así que el cliente llegaba a la pestaña de estado con
         # la orden ya en 'completed' y nunca veía la animación de pasos
         # (buscando pago / confirmado / validando / conectando / entregado)
-        # — solo un salto directo a "completada". Dejar la orden en
-        # 'pending' al redirigir permite que esa pantalla anime los pasos
-        # de verdad: el propio JS de la página empieza a hacer polling a
-        # /order/<n>/auto-verify a 1s, y el scheduler en segundo plano
-        # (utils/order_scheduler.py) también la recoge en un rato aunque
-        # el cliente cierre la pestaña.
+        # — solo un salto directo a "completada". Ahora el primer chequeo va
+        # en un hilo a 1 s y el JS de la página también pregunta a 1 s; el
+        # scheduler en segundo plano (utils/order_scheduler.py) sigue como
+        # respaldo aunque el cliente cierre la pestaña.
 
         checkout_data.pop(pkg_key, None)
         session['checkout_data'] = checkout_data
