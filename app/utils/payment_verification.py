@@ -41,10 +41,14 @@ def normalize_reference_last5(reference):
     return raw[-6:] if raw else ''
 
 
-# Pabilo busca el pago por el FINAL de la referencia: con 4 o 5 dígitos podía devolver el pago de otra persona que
-# todavía no se había reclamado y dárselo a quien escribió esos dígitos. Por eso se exige un mínimo y no se prueban
-# terminaciones más cortas que él. Una referencia más corta no se consulta sola: queda para revisión manual.
-MIN_REFERENCE_LENGTH = 6
+# Pabilo busca el pago por el FINAL de la referencia. Algunos bancos entregan
+# referencias de 5 dígitos, así que se aceptan desde 5; no se prueban
+# terminaciones más cortas que eso. Una referencia de 4 o menos no se consulta
+# sola: queda para revisión manual.
+MIN_REFERENCE_LENGTH = 5
+# Para una referencia larga se sigue probando también su final de 6 dígitos,
+# como antes. Para una de 5 se prueba la referencia completa.
+REFERENCE_TAIL_LENGTH = 6
 
 
 def reference_is_long_enough(reference):
@@ -56,7 +60,7 @@ def reference_is_long_enough(reference):
 
 def _generate_reference_variants(reference):
     """Genera variantes de la referencia para probar contra Pabilo:
-    la referencia completa y sus últimos 6 dígitos (nunca menos de MIN_REFERENCE_LENGTH).
+    la referencia completa y, si es más larga, sus últimos 6 dígitos.
     Elimina duplicados."""
     ref = str(reference or '').strip()
     if not ref or not reference_is_long_enough(ref):
@@ -69,10 +73,10 @@ def _generate_reference_variants(reference):
     if ref not in variants:
         variants.append(ref)
 
-    # Si hay dígitos, agregar el truncamiento de los últimos 6
-    if digits:
-        truncated = digits[-MIN_REFERENCE_LENGTH:] if len(digits) >= MIN_REFERENCE_LENGTH else None
-        if truncated and truncated not in variants:
+    # Si es más larga que el final que se prueba, agregar esos últimos 6.
+    if digits and len(digits) >= REFERENCE_TAIL_LENGTH:
+        truncated = digits[-REFERENCE_TAIL_LENGTH:]
+        if truncated not in variants:
             variants.append(truncated)
 
     return variants
@@ -659,9 +663,9 @@ def verify_order_payment(order, force_reference=False):
                 }
                 continue
 
-        # Generar variantes: referencia completa, últimos 6, 5, 4 dígitos.
-        # Estas variantes truncadas son solo para intentar encontrar el pago
-        # en Pabilo (algunos bancos solo devuelven la referencia truncada),
+        # Generar variantes: referencia completa y, si es más larga, sus
+        # últimos 6 dígitos. Estas variantes son solo para intentar encontrar
+        # el pago en Pabilo (algunos bancos devuelven la referencia truncada),
         # NUNCA se usan para decidir si la orden es un duplicado.
         reference_variants = _generate_reference_variants(original_reference)
 

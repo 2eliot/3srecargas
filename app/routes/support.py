@@ -35,7 +35,7 @@ COOKIE_MAX_AGE = 90 * 24 * 3600
 BOT_CATALOG_PER_MINUTE = 60
 BOT_STATUS_PER_MINUTE = 4
 BOT_STATUS_PER_HOUR = 20
-# El tope de TODA la tienda (el número de 6 dígitos tiene un millón de combinaciones y quien tenga muchas conexiones podría repartir los
+# El tope de TODA la tienda (una referencia de 5 dígitos es más fácil de adivinar y quien tenga muchas conexiones podría repartir los
 # intentos) vive ahora en utils/support_ai.reference_lookup_budget_ok y lo comparten el menú de estado, la foto del comprobante y el asistente.
 # Leer un comprobante llama a un servicio de IA que cobra por imagen: tope bajo.
 BOT_RECEIPT_PER_MINUTE = 5

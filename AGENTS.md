@@ -218,7 +218,7 @@ cd C:\Users\reals\Desktop\3srecargas
 ## 8. Reglas fijas del dueño (no renegociar sin que él lo pida)
 
 1. **No tocar 3sticket ni ningún otro proyecto.** Si un pantallazo no coincide con este código, preguntar de qué proyecto es. Nunca buscar ni modificar los otros proyectos desde aquí.
-2. **Los ceros de una referencia cuentan.** Se toman los últimos 6 caracteres; mínimo 6; solo se rechaza una referencia totalmente en ceros. No importar reglas de 3sticket.
+2. **Los ceros de una referencia cuentan.** Se toman los últimos 6 caracteres (o todos si la referencia tiene 5); mínimo **5**; solo se rechaza una referencia totalmente en ceros. No importar reglas de 3sticket.
 3. **Al cliente rechazado se le muestra SOLO `orders.reject_reason`.** Nunca `orders.notes` (contiene Pabilo, proveedores y costos internos).
 4. **Perfil público:** prohibido mostrar redes, links, comentarios, IDs de jugador, compras, cantidad de órdenes o juegos. Enmascarar correos, teléfonos, @handles y números de 6+ dígitos.
 5. **La entrada por ID sin contraseña se queda.** Es solo lectura. No proponer contraseñas/códigos para ver el historial por ID.

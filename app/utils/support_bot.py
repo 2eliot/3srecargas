@@ -247,7 +247,7 @@ def payment_method_cards():
 
 # ─── Estado de un pedido ────────────────────────────────────────────────────
 
-REFERENCE_MIN_DIGITS = 6
+REFERENCE_MIN_DIGITS = 5
 MAX_RESULTS = 3
 
 # situación (ver support_ai.describe_order) → cómo se le explica al cliente.
@@ -284,7 +284,7 @@ def _digits(value):
 
 def find_orders(query):
     """Busca por número de orden (12 dígitos) o por referencia del pago
-    (mínimo los últimos 6 dígitos): datos que solo tiene quien compró.
+    (mínimo los últimos 5 dígitos): datos que solo tiene quien compró.
     El ID de jugador NO sirve aquí porque en los juegos es público."""
     digits = _digits(query)
     if len(digits) == 12:

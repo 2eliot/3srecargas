@@ -23,7 +23,8 @@ from sqlalchemy import or_
 from ..models import Order, PaymentMethod
 from .payment_verification import counted_remainder_references, same_bank_reference
 
-REFERENCE_MIN_DIGITS = 6
+REFERENCE_MIN_DIGITS = 5
+REFERENCE_TAIL_DIGITS = 6
 NOTE_VERSION = 1
 KINDS = ('pago_movil', 'transferencia', 'zelle', 'binance', 'otro')
 KIND_NAMES = {
@@ -55,7 +56,7 @@ def reference_orders(reference, limit=3, since=None):
     digits = _digits(reference)
     if len(digits) < REFERENCE_MIN_DIGITS:
         return []
-    tail = digits[-REFERENCE_MIN_DIGITS:]
+    tail = digits[-REFERENCE_TAIL_DIGITS:]
     query = Order.query.filter(or_(Order.payment_reference_last5 == tail,
                                    Order.payment_reference.contains(tail),
                                    Order.ai_extracted_reference.contains(tail),

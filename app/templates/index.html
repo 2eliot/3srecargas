@@ -291,7 +291,7 @@
                 <div id="nxRefBlock">
                     <p class="nx-pay-label">Número de Referencia</p>
                     <input type="text" id="nxReference" name="payment_reference" maxlength="30" autocomplete="off"
-                           placeholder="Ej: 123456" class="glass-input"
+                           placeholder="Ej: 12345" class="glass-input"
                            style="width:100%; padding:11px 14px; text-align:center; letter-spacing:.15em; font-size:14px">
                     <p class="form-hint" id="nxRefBinanceHint" style="display:none; margin-top:8px">En tu comprobante de Binance Pay copia el <strong>ID de la orden</strong> (Order ID) o el ID de la transacción, <strong>completo</strong> (no solo los últimos números). Si subes el comprobante, lo leemos por ti.</p>
                 </div>
@@ -920,7 +920,7 @@
         var binanceRef = !!(methodNow && methodNow.dataset.binanceVerify === '1');
         var refLabel = refBlock ? refBlock.querySelector('.nx-pay-label') : null;
         if (refLabel) refLabel.textContent = binanceRef ? 'ID de la orden de Binance' : 'Número de Referencia';
-        if (refInput) refInput.placeholder = binanceRef ? 'Ej: 71505104267788288' : 'Ej: 123456';
+        if (refInput) refInput.placeholder = binanceRef ? 'Ej: 71505104267788288' : 'Ej: 12345';
         var binanceHint = document.getElementById('nxRefBinanceHint');
         if (binanceHint) binanceHint.style.display = binanceRef ? '' : 'none';
         // El aviso de antes de pagar habla de "datos bancarios" y "número de referencia": con Binance se dice lo que de verdad hay que hacer.
@@ -1233,7 +1233,7 @@
                 showToast('⚠️ Ingresa la cédula con la que pagaste.');
                 return false;
             }
-        } else if (!refInput || refInput.value.trim().length < 4) {
+        } else if (!refInput || refInput.value.trim().length < 5) {
             showToast('⚠️ Ingresa el número de referencia.');
             return false;
         }

@@ -25,7 +25,10 @@ from .payment_verification import (
 
 LIVE_STATUSES = ('pending', 'approved', 'completed')
 REPEAT_WINDOW_DAYS = 60
-MIN_REFERENCE_DIGITS = 6
+# Se aceptan referencias desde 5 dígitos. Para comparar contra la columna que
+# guarda el final de la referencia se usan los últimos 6 (o todos si son 5).
+MIN_REFERENCE_DIGITS = 5
+REFERENCE_TAIL_DIGITS = 6
 USED_NOTE = 'Ese pago ya fue usado'
 # Búsquedas por referencia (una consulta cada una) que se permiten por llamada para ubicar la orden de "Pago ya usado".
 USED_REFERENCE_LOOKUP_LIMIT = 5
@@ -244,7 +247,7 @@ def _repeat_flags(orders):
 
     window = timedelta(days=REPEAT_WINDOW_DAYS)
     oldest = min(order.created_at for order, _ in mine.values()) - window
-    tails = {key[-MIN_REFERENCE_DIGITS:] for _, key in mine.values()}
+    tails = {key[-REFERENCE_TAIL_DIGITS:] for _, key in mine.values()}
     candidates = (
         db.session.query(Order.id, Order.order_number, Order.payment_method, Order.payment_reference, Order.created_at)
         .filter(

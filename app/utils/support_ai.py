@@ -77,7 +77,7 @@ OFFTOPIC_LIMIT = 3
 MAX_TOOL_ROUNDS = 4
 REQUEST_TIMEOUT = 45
 TYPING_SECONDS = 90
-REFERENCE_MIN_DIGITS = 6
+REFERENCE_MIN_DIGITS = 5
 # Tope de TODA la tienda para buscar un pedido por su referencia (menú de estado + foto del comprobante + asistente).
 REFERENCE_LOOKUPS_ALL_PER_MINUTE = 30
 REFERENCE_LOOKUPS_ALL_PER_HOUR = 240
@@ -398,7 +398,7 @@ def search_orders_for_chat(chat, order_number=None, reference=None, player_id=No
     ref = _digits(reference)
     proven_by_ref = []
     # La búsqueda por referencia comparte el tope de TODA la tienda con el menú de estado y la foto del comprobante (ver
-    # reference_lookup_budget_ok): un número de 6 dígitos no debe poder adivinarse repartiendo intentos entre muchas rutas o conexiones.
+    # reference_lookup_budget_ok): un número de 5 dígitos no debe poder adivinarse repartiendo intentos entre muchas rutas o conexiones.
     if len(ref) >= REFERENCE_MIN_DIGITS and reference_lookup_budget_ok():
         # La misma regla de la tienda para "es la misma operación": iguales, o una es el final de la otra.
         for order in receipt_check.reference_orders(ref, limit=3, since=since):
@@ -433,7 +433,7 @@ def search_orders_for_chat(chat, order_number=None, reference=None, player_id=No
 
 
 def reference_lookup_budget_ok():
-    """Tope de TODA la tienda (todas las conexiones juntas) para buscar un pedido por los 6 dígitos de su referencia, repartido entre el
+    """Tope de TODA la tienda (todas las conexiones juntas) para buscar un pedido por los últimos 5 dígitos de su referencia, repartido entre el
     menú de estado, la foto del comprobante y el asistente. Se llama DESPUÉS de los topes por IP de cada ruta, así una sola conexión
     no puede gastarlo sola. Devuelve False cuando se agotó (el que pregunta recibe "intenta en unos minutos")."""
     from .locks import check_rate_limit
@@ -620,7 +620,7 @@ TOOLS = [
             'name': 'buscar_ordenes',
             'description': ('Busca pedidos en la base de datos de la tienda y devuelve su estado real. '
                             'Usa al menos uno: número de orden (12 dígitos), referencia del pago '
-                            '(mínimo los últimos 6 dígitos) o ID de jugador.'),
+                            '(mínimo los últimos 5 dígitos) o ID de jugador.'),
             'parameters': {
                 'type': 'object',
                 'properties': {
@@ -722,7 +722,7 @@ def _system_prompt(chat, settings, known_orders):
         'solo lo que devuelve (que_pasa y que_debe_hacer).',
         '- Para consultar un pedido NUNCA pidas el número de orden ni el ID de jugador: pide solo el comprobante '
         'del pago (la foto o captura). El sistema lee la referencia y te cuenta si ya hay una orden con ese pago. '
-        'Si no puede mandar la foto, acepta que escriba la referencia (al menos los últimos 6 dígitos); si tampoco '
+        'Si no puede mandar la foto, acepta que escriba la referencia (al menos los últimos 5 dígitos); si tampoco '
         'la tiene, pasa a humano. Si el cliente te da por su cuenta un número de orden o un ID de jugador, úsalos '
         'con buscar_ordenes; con solo el ID no puedes enviar el link de la orden (por seguridad): dile el estado y '
         'pídele el comprobante del pago.',

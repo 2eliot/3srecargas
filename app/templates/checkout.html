@@ -387,7 +387,7 @@
                             <input type="text"
                                    id="payment_reference"
                                    name="payment_reference"
-                                   placeholder="Ej: 123456"
+                                   placeholder="Ej: 12345"
                                    maxlength="30"
                                    autocomplete="off"
                                    required>
@@ -728,7 +728,7 @@
                 payerDniInput && normalizeDigitsInput(payerDniInput, 20).length >= 5
             );
         } else {
-            hasVerificationData = !!(referenceInput && referenceInput.value.trim().length >= 4);
+            hasVerificationData = !!(referenceInput && referenceInput.value.trim().length >= 5);
         }
 
         var enabled = hasFile && hasVerificationData && !timerExpired;

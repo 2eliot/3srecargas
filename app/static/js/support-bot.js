@@ -378,7 +378,7 @@
         // hecho desde este navegador, sin tener que buscar nada.
         var tip = botSays('🔔 Primero revisa tus notificaciones: ahí tienes la actualización de tu último pedido y su estado.');
         addActions(tip, [{ label: 'Ver mis notificaciones', action: openNotifications, primary: true, attention: true }]);
-        var bubble = botSays('Si no lo ves en tus notificaciones, búscalo con una de estas 3 opciones (la que te sea más fácil):\n• Foto del comprobante\n• Referencia del pago (mínimo 6 dígitos)\n• Número de orden');
+        var bubble = botSays('Si no lo ves en tus notificaciones, búscalo con una de estas 3 opciones (la que te sea más fácil):\n• Foto del comprobante\n• Referencia del pago (mínimo 5 dígitos)\n• Número de orden');
         askValue(bubble, {
             placeholder: 'Número de orden o referencia',
             numeric: true,
@@ -386,7 +386,7 @@
             button: 'Consultar',
             validate: function (value) {
                 var digits = value.replace(/\D/g, '');
-                return digits.length >= 6 ? '' : 'Escribe el número de orden (12 dígitos) o la referencia de tu pago.';
+                return digits.length >= 5 ? '' : 'Escribe el número de orden (12 dígitos) o la referencia de tu pago.';
             },
             onDone: function (value) {
                 if (token !== flow) return;
