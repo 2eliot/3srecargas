@@ -35,7 +35,10 @@ TIMEOUT = (5, 25)
 # Un pago restante se asigna en Referencias como "<número de orden>-R1", "-R2"...: Referencias no deja que una orden
 # consuma dos pagos, y así cada parte queda registrada y se reconoce de qué orden de la tienda es.
 REMAINDER_SUFFIX_RE = re.compile(r'-R\d+$')
-# Menos cifras que esto (sin contar los ceros de la izquierda) no se consulta: Referencias rechaza las de menos de 4.
+# Mínimo de caracteres de la referencia: los ceros de la izquierda CUENTAN.
+# Nunca se acepta una referencia totalmente en ceros. Si tiene menos de 5
+# cifras útiles, /verificar-pago la rechaza por corta, pero la lista del banco
+# sí la encuentra por el final de 6 (ver verify_order_by_referencias).
 REFERENCE_MIN_DIGITS = 5
 
 # Este proyecto usa Referencias para Bancamiga. El formulario de métodos de pago solo
@@ -287,14 +290,17 @@ def verify_order_by_referencias(order):
         return _result(f'Falta la clave de Referencias {info["de"]} en el servidor ({info["config_key"]}): no se puede verificar '
                        f'el pago solo. Un operador lo revisa a mano.', bank, ok=False, requestable=False)
 
-    # Referencias quita los ceros de la izquierda antes de comparar ("097067" son 5 cifras) y con 4 o 5 pide también la fecha del
-    # pago, que se manda sola (la del día de la orden y la del anterior). Menos de 4: a mano. Una referencia larga solo aparece si
-    # el banco la guardó igual: el comprobante puede decir 192413269111 y el BDV 0050913269111, que solo coinciden en los últimos 6.
-    # Por eso primero se prueban las completas (la escrita y la del comprobante) y, si no aparecen, sus últimos 6.
+    # Los ceros de la izquierda CUENTAN: "000001694" es una referencia de 7
+    # caracteres, aunque sus cifras útiles sean 4. El mínimo de 5 es sobre lo
+    # escrito (y nunca se acepta una referencia totalmente en ceros). Para una
+    # referencia así, /verificar-pago la rechaza por corta, pero la lista del
+    # banco sí la encuentra por el final de 6: ese camino se usa más abajo.
     digit_refs = [(c, _digits(c['reference'])) for c in get_order_reference_candidates(order)]
     candidates = []
     for candidate, digits in digit_refs + [(c, d[-6:]) for c, d in digit_refs]:
-        if len(digits.lstrip('0')) >= REFERENCE_MIN_DIGITS and all(digits != c['digits'] for c in candidates):
+        if len(digits) >= REFERENCE_MIN_DIGITS and digits.strip('0') and all(
+            digits != c['digits'] for c in candidates
+        ):
             candidates.append({**candidate, 'digits': digits})
     if not candidates:
         return _result(f'La referencia {info["de"]} es muy corta o no se leyó (mínimo {REFERENCE_MIN_DIGITS} números): no se '
@@ -321,12 +327,31 @@ def verify_order_by_referencias(order):
     attempts = [
         (candidate, day)
         for candidate in candidates
-        for day in ((None,) if len(candidate['digits'].lstrip('0')) >= 6 else short_days)
+        for day in ((None,) if len(candidate['digits']) >= 6 else short_days)
     ]
     skip = set()    # referencias que ya dieron una respuesta definitiva (no se prueba con otra fecha)
     claim_checked = set()   # finales de 6 ya buscados en la lista durante este intento
     for candidate, day in attempts:
         if candidate['digits'] in skip:
+            continue
+        # Con menos de 5 cifras útiles (aunque tenga 5+ caracteres por los
+        # ceros de la izquierda), /verificar-pago la rechaza por corta. La
+        # lista del banco sí la encuentra por el final de 6: se busca directo.
+        if len(candidate['digits'].lstrip('0')) < REFERENCE_MIN_DIGITS:
+            claim_key = candidate['digits'][-6:]
+            if claim_key not in claim_checked:
+                claim_checked.add(claim_key)
+                claimed = _claim_if_covers(order, candidate['digits'], amount, bank, order_day)
+                if claimed is not None:
+                    if claimed.get('verified'):
+                        return {**claimed, 'resolved_reference_source': candidate['source']}
+                    skip.add(candidate['digits'])
+                    manual_result = manual_result or {
+                        **claimed, 'response': {'codigo': 'lista', 'referencia': candidate['digits']},
+                    }
+                    continue
+            skip.add(candidate['digits'])
+            last_soft = _result(f'El pago todavía no aparece en {info["label"]} (Referencias). Se vuelve a intentar solo.', bank)
             continue
         body = {'referencia': candidate['digits'], 'monto': f'{amount:.2f}', 'orden_id': str(order.order_number)}
         if day is not None:
