@@ -392,21 +392,64 @@
         <div class="maint-modal-body">
             <div class="maint-status {% if maintenance_mode_on %}is-on{% else %}is-off{% endif %}">
                 <span class="maint-status-dot"></span>
-                <span>{{ 'La tienda está en mantenimiento' if maintenance_mode_on else 'La tienda está activa' }}</span>
+                <span>
+                    {% if maintenance_schedule.active %}
+                    La tienda está en mantenimiento programado
+                    {% elif maintenance_manual_on %}
+                    La tienda está en mantenimiento
+                    {% else %}
+                    La tienda está activa
+                    {% endif %}
+                </span>
             </div>
             <p class="form-hint" style="margin: 10px 0 18px;">
-                {% if maintenance_mode_on %}
+                {% if maintenance_schedule.active %}
+                Los visitantes ven la pantalla de mantenimiento hasta el {{ maintenance_schedule.end_text }} (hora Venezuela). El panel admin sigue funcionando normal.
+                {% elif maintenance_manual_on %}
                 Los visitantes ven una pantalla de mantenimiento en vez de la tienda. El panel admin sigue funcionando normal.
                 {% else %}
                 Al activarlo, los visitantes van a ver una pantalla de mantenimiento en vez de la tienda hasta que lo desactives. El panel admin sigue funcionando igual.
                 {% endif %}
             </p>
             <form method="POST" action="{{ url_for('admin_bp.maintenance_toggle') }}">
-                <button type="submit" class="maint-toggle-switch {% if maintenance_mode_on %}is-on{% endif %}" aria-label="Cambiar modo mantenimiento">
+                <button type="submit" class="maint-toggle-switch {% if maintenance_manual_on %}is-on{% endif %}" aria-label="Cambiar modo mantenimiento manual">
                     <span class="maint-toggle-knob"></span>
                 </button>
-                <span class="maint-toggle-label">{{ 'Desactivar' if maintenance_mode_on else 'Activar' }}</span>
+                <span class="maint-toggle-label">{{ 'Desactivar manual' if maintenance_manual_on else 'Activar manual' }}</span>
             </form>
+            {% if maintenance_schedule.active and not maintenance_manual_on %}
+            <p class="form-hint" style="margin:8px 0 0;">Ahora mismo manda la programación; el interruptor manual está apagado.</p>
+            {% endif %}
+
+            <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--border-color);">
+                <h4 style="margin:0 0 4px;font-size:14px;">Programar mantenimiento (hora Venezuela)</h4>
+                <p class="form-hint" style="margin:0 0 12px;">
+                    La tienda se pone en mantenimiento sola al empezar y vuelve sola al terminar. Se guarda en hora de Venezuela.
+                </p>
+                <form method="POST" action="{{ url_for('admin_bp.maintenance_schedule') }}">
+                    <div class="form-grid-2">
+                        <div class="form-group">
+                            <label for="maintStart">Empieza</label>
+                            <input type="datetime-local" id="maintStart" name="start" required value="{{ maintenance_schedule.start_value }}">
+                        </div>
+                        <div class="form-group">
+                            <label for="maintEnd">Termina</label>
+                            <input type="datetime-local" id="maintEnd" name="end" required value="{{ maintenance_schedule.end_value }}">
+                        </div>
+                    </div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                        <button type="submit" class="btn-primary">Guardar programación</button>
+                        {% if maintenance_schedule.configured %}
+                        <span class="form-hint" style="margin:0;">{{ maintenance_schedule.label }}{% if maintenance_schedule.expired %} (ya venció){% endif %}</span>
+                        {% endif %}
+                    </div>
+                </form>
+                {% if maintenance_schedule.configured %}
+                <form method="POST" action="{{ url_for('admin_bp.maintenance_schedule_clear') }}" style="margin-top:8px;">
+                    <button type="submit" class="btn-sm btn-outline" onclick="return confirm('¿Quitar la programación de mantenimiento?')">Quitar programación</button>
+                </form>
+                {% endif %}
+            </div>
         </div>
     </div>
 </div>
@@ -593,6 +636,18 @@ document.addEventListener('change', function (evt) {
 })();
 </script>
 <script src="{{ static_v('js/datetime-picker.js') }}"></script>
+<script>
+(function () {
+    try {
+        var url = new URL(window.location.href);
+        if (url.searchParams.get('maintenance') !== '1') return;
+        var modal = document.getElementById('maintenanceModal');
+        if (modal) modal.style.display = 'flex';
+        url.searchParams.delete('maintenance');
+        window.history.replaceState(null, '', url.pathname + (url.search || '') + url.hash);
+    } catch (e) {}
+})();
+</script>
 {% block extra_js %}{% endblock %}
 </body>
 </html>

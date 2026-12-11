@@ -313,9 +313,15 @@ def create_app(config_class=Config):
         if request.path.startswith(MAINTENANCE_ALLOWED_PREFIXES):
             return None
 
+        from .utils.maintenance import schedule_status
         setting = Setting.query.filter_by(key='maintenance_mode').first()
-        if setting and setting.value == 'true':
-            return render_template('maintenance.html'), 503
+        manual_on = bool(setting and setting.value == 'true')
+        schedule = schedule_status()
+        if manual_on or schedule.get('active'):
+            return render_template(
+                'maintenance.html',
+                maintenance_until=(schedule.get('end_text') or '') if schedule.get('active') else '',
+            ), 503
         return None
 
     # Un ID de jugador (o zona, o el dato con el que se entra) NUNCA lleva comillas, < >, barra invertida ni caracteres invisibles:

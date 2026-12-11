@@ -65,6 +65,9 @@
         <div class="icon">🛠️</div>
         <h1>Estamos mejorando la tienda</h1>
         <p>Volvemos en unos minutos. Gracias por tu paciencia — ya casi terminamos.</p>
+        {% if maintenance_until %}
+        <p style="margin-top:12px;color:#fca5a5;font-weight:700;">Volvemos el {{ maintenance_until }} (hora Venezuela).</p>
+        {% endif %}
         <div class="brand">3S<span>Recargas</span></div>
     </div>
 </body>

@@ -1457,7 +1457,7 @@ a.status-review-used:hover { background: linear-gradient(135deg, #f43f4f, #a3121
 .maint-status.is-on .maint-status-dot { background: var(--danger); box-shadow: 0 0 8px var(--danger); animation: maint-pulse 1.6s ease-in-out infinite; }
 @keyframes maint-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
 
-.maint-modal-body form { display: flex; align-items: center; gap: 12px; }
+.maint-modal-body > form { display: flex; align-items: center; gap: 12px; }
 .maint-toggle-switch {
     position: relative;
     width: 50px;

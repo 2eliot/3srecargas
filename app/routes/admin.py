@@ -1000,10 +1000,41 @@ def maintenance_toggle():
         setting.value = new_value
     db.session.commit()
 
-    flash('Modo mantenimiento desactivado. La tienda ya es visible.' if currently_on
-          else 'Modo mantenimiento activado. Los visitantes ven la pantalla de mantenimiento; el panel admin sigue funcionando normal.',
-          'success')
+    from ..utils.maintenance import schedule_status
+    schedule = schedule_status()
+    if new_value == 'false' and schedule.get('active'):
+        flash(
+            f'Mantenimiento manual desactivado, pero la tienda sigue en mantenimiento por la programación '
+            f'hasta el {schedule.get("end_text")} (hora Venezuela).',
+            'info',
+        )
+    else:
+        flash('Modo mantenimiento desactivado. La tienda ya es visible.' if currently_on
+              else 'Modo mantenimiento activado. Los visitantes ven la pantalla de mantenimiento; el panel admin sigue funcionando normal.',
+              'success')
     return redirect(request.referrer or url_for('admin_bp.dashboard'))
+
+
+@admin_bp.route('/maintenance/schedule', methods=['POST'])
+@login_required
+def maintenance_schedule():
+    """Programa una ventana de mantenimiento en hora de Venezuela."""
+    from ..utils.maintenance import save_schedule
+    start = (request.form.get('start') or '').strip()[:16]
+    end = (request.form.get('end') or '').strip()[:16]
+    ok, message = save_schedule(start, end)
+    flash(message, 'success' if ok else 'danger')
+    return redirect(url_for('admin_bp.dashboard', maintenance='1'))
+
+
+@admin_bp.route('/maintenance/schedule/clear', methods=['POST'])
+@login_required
+def maintenance_schedule_clear():
+    """Quita la programación; el interruptor manual no se toca."""
+    from ..utils.maintenance import clear_schedule
+    clear_schedule()
+    flash('Programación de mantenimiento eliminada.', 'info')
+    return redirect(url_for('admin_bp.dashboard', maintenance='1'))
 
 
 # ─── Dashboard ───────────────────────────────────────────────────────────────
@@ -3977,15 +4008,25 @@ def _inject_minis_pending_state():
 
 @admin_bp.app_context_processor
 def _inject_maintenance_state():
-    """Para que el botón de mantenimiento del sidebar sepa si ya está
-    prendido y se pinte distinto (y diga "Desactivar")."""
+    """Estado manual y programado para el botón/modal de mantenimiento."""
     if not _in_admin_area():
         return {}
     try:
+        from ..utils.maintenance import schedule_status
         setting = Setting.query.filter_by(key='maintenance_mode').first()
-        return {'maintenance_mode_on': bool(setting and setting.value == 'true')}
+        manual_on = bool(setting and setting.value == 'true')
+        schedule = schedule_status()
+        return {
+            'maintenance_mode_on': bool(manual_on or schedule.get('active')),
+            'maintenance_manual_on': manual_on,
+            'maintenance_schedule': schedule,
+        }
     except Exception:
-        return {'maintenance_mode_on': False}
+        return {
+            'maintenance_mode_on': False,
+            'maintenance_manual_on': False,
+            'maintenance_schedule': {'configured': False, 'active': False, 'label': 'Sin programar'},
+        }
 
 
 @admin_bp.route('/discount-codes/add', methods=['POST'])
