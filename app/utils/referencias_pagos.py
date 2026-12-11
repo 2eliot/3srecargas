@@ -1,0 +1,657 @@
+"""Verificación de pagos de Bancamiga con la API de Referencias de 3S Revendedores.
+
+Los movimientos de la cuenta de Bancamiga llegan a Referencias (3srevendedores.uk) con el bot del banco. Aquí se le pregunta
+si la referencia que escribió el cliente (o la que se leyó del comprobante) es un pago real por el monto de la orden (POST
+/api/verificar-pago). Si es válido, Referencias lo marca como USADO por esta orden (orden_id = número de orden): un mismo pago
+nunca sirve para dos órdenes, ni aquí ni en ningún otro sistema conectado a esa cuenta.
+
+La clave de API de Referencias necesita los permisos «Verificar pagos», «Ver pagos» y «Gestionar pagos». Se puede guardar en
+Admin → Configuración → Verificación de Pagos (o en REFERENCIAS_API_KEY del .env del servidor). El método de pago se marca en
+Admin → Métodos de pago con «Verificar con Referencias (Bancamiga)».
+
+Varios sistemas pueden compartir la misma cuenta del banco (esta web, 3sticket, GamerFlash...). Si el cliente manda un pago que
+ya usó otro, Referencias responde "usado" y la nota de la orden dice QUIÉN lo usó (el nombre de la plataforma/clave de API, por
+ejemplo "3sticket") y en qué orden. Ese dato también se muestra en el detalle de la orden.
+
+No se le pide la fecha al cliente: para las referencias de 5 dígitos se prueba sola con el día de la orden y el día anterior,
+que es lo que exige Referencias para esas referencias cortas.
+
+El resultado tiene la misma forma que el de Pabilo (`verify_order_payment`), así que aprobar, notas, reintentos, puntos y recarga
+funcionan exactamente igual que con cualquier otro pago verificado.
+"""
+import re
+from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+
+import requests
+from flask import current_app
+
+VERIFY_PATH = '/api/verificar-pago'
+SUMMARY_PATH = '/api/v1/referencias/resumen'
+ACCOUNTS_PATH = '/api/v1/referencias/cuentas'
+LIST_PATH = '/api/v1/referencias/pagos'
+ASSIGN_PATH = '/api/v1/referencias/asignar'
+TIMEOUT = (5, 25)
+# Un pago restante se asigna en Referencias como "<número de orden>-R1", "-R2"...: Referencias no deja que una orden
+# consuma dos pagos, y así cada parte queda registrada y se reconoce de qué orden de la tienda es.
+REMAINDER_SUFFIX_RE = re.compile(r'-R\d+$')
+# Menos cifras que esto (sin contar los ceros de la izquierda) no se consulta: Referencias rechaza las de menos de 4.
+REFERENCE_MIN_DIGITS = 5
+
+# Este proyecto usa Referencias para Bancamiga. El formulario de métodos de pago solo
+# muestra la casilla de Bancamiga; no hay que elegir banco.
+BANKS = {
+    'bancamiga': {'label': 'Bancamiga', 'de': 'de Bancamiga', 'config_key': 'REFERENCIAS_API_KEY',
+                  'command': 'Admin → Configuración → Verificación de Pagos', 'claves': 'Referencias → Claves'},
+}
+DEFAULT_BANK = 'bancamiga'
+
+# Respuestas de /api/verificar-pago que NO aprueban (documentación de Referencias). "no_encontrado" se reintenta solo (el banco
+# todavía no mandó ese movimiento); "usado" se explica con quién lo usó; las demás quedan para que un operador las revise a mano.
+RETRY_CODES = {'no_encontrado'}
+MANUAL_MESSAGES = {
+    'monto_no_coincide': 'La referencia existe {de} pero con otro monto. No se aprueba sola: un operador la revisa a mano.',
+    'revision': ('Hay más de un pago {de} con ese monto y ese final de referencia. Quedó en revisión manual en Referencias: '
+                 'resuélvelo allá o aprueba la orden a mano.'),
+    'falta_fecha': 'La referencia {de} es corta y Referencias pide la fecha del pago. Un operador la revisa a mano.',
+    'ref_corta': 'La referencia {de} es muy corta o tiene letras. Un operador la revisa a mano.',
+    'anterior_al_corte': ('Ese pago {de} es anterior a la fecha de corte de la cuenta (se da por usado antes de conectar el '
+                          'banco). Si de verdad no se usó, desbloquéalo en Referencias y vuelve a verificar.'),
+    'pago_antiguo': ('Ese pago {de} es más viejo que la antigüedad máxima de la cuenta en Referencias. '
+                     'Un operador lo revisa a mano.'),
+    'eliminado': 'Esa referencia fue eliminada de tus pagos {de} en Referencias. No se aprueba.',
+}
+
+
+def normalize_bank(bank):
+    bank = str(bank or '').strip().lower()
+    return bank if bank in BANKS else DEFAULT_BANK
+
+
+def bank_label(bank):
+    return BANKS[normalize_bank(bank)]['label']
+
+
+def method_bank(payment_method):
+    """'bancamiga' si el método usa Referencias, o None."""
+    if payment_method is None or not getattr(payment_method, 'bancamiga_verify', False):
+        return None
+    return DEFAULT_BANK
+
+
+def is_referencias_method(payment_method):
+    """¿Este método de pago se verifica con Referencias? (Admin → Métodos de pago → «Verificar con Referencias»)."""
+    return method_bank(payment_method) is not None
+
+
+def order_bank(order):
+    """'bancamiga' si el método de pago de la orden usa Referencias, o None."""
+    from ..models import PaymentMethod
+    code = (getattr(order, 'payment_method', '') or '').strip().lower()
+    return method_bank(PaymentMethod.query.filter_by(code=code).first()) if code else None
+
+
+def get_referencias_env(bank=DEFAULT_BANK):
+    from ..models import Setting
+    base_url = (current_app.config.get('REFERENCIAS_BASE_URL') or 'https://3srevendedores.uk').strip().rstrip('/')
+    row = Setting.query.filter_by(key='referencias_api_key').first()
+    api_key = ((row.value if row else '') or current_app.config.get('REFERENCIAS_API_KEY') or '').strip()
+    return base_url, api_key
+
+
+def _http_message(status, bank):
+    info = BANKS[normalize_bank(bank)]
+    if status == 401:
+        return (f'La clave de Referencias {info["de"]} no es válida o está desactivada. Crea una nueva en {info["claves"]} '
+                f'y guárdala en {info["command"]}.')
+    return (f'La clave de Referencias {info["de"]} no tiene el permiso «Verificar pagos» (o es de otro banco, o es la clave de '
+            f'Recargas, que aquí no sirve). Crea una clave de API de Referencias {info["de"]} con «Verificar pagos», «Ver pagos» '
+            f'y «Gestionar pagos», y guárdala en {info["command"]}.')
+
+
+def expected_bs(order):
+    """El monto exacto en Bs que debía pagar el cliente (el mismo que se le mostró al comprar)."""
+    from .payment_verification import _get_bs_amount
+    try:
+        value = Decimal(str(_get_bs_amount(order)))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    return value.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP) if value > 0 else None
+
+
+def _digits(value):
+    return ''.join(ch for ch in str(value or '') if ch.isdigit())
+
+
+def _same_amount(value, amount):
+    try:
+        return Decimal(str(value)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP) == amount
+    except (InvalidOperation, TypeError, ValueError):
+        return False
+
+
+def _result(message, bank, verified=False, ok=True, **extra):
+    data = {'ok': ok, 'verified': verified, 'provider': bank_label(bank), 'message': message}
+    data.update(extra)
+    return data
+
+
+# ─── Quién usó un pago ───────────────────────────────────────────────────────
+
+def _local_order(orden_id):
+    """La orden de esta tienda a la que corresponde un `orden_id` de Referencias (el de un pago restante sin su "-R2")."""
+    from ..models import Order
+    base = REMAINDER_SUFFIX_RE.sub('', str(orden_id or '').strip())
+    return Order.query.filter_by(order_number=base).first() if base.isdigit() else None
+
+
+def api_name(hecho_por):
+    """Nombre de la clave de API que usó el pago: "api:3sticket (#3)" → "3sticket". '' si no lo usó una clave de API."""
+    match = re.match(r'^\s*api\s*:\s*(.+?)\s*(?:\(#\d+\))?\s*$', str(hecho_por or ''), re.I)
+    return match.group(1).strip() if match else ''
+
+
+def describe_use(uso):
+    """Dónde se usó un pago, en palabras para las notas: "esta web (orden #123456789012)" o "3sticket (orden ORD-1001), el
+    2026-11-02 10:15". '' si no se sabe."""
+    if not isinstance(uso, dict):
+        return ''
+    orden_id = str(uso.get('orden_id') or '').strip()
+    local = _local_order(orden_id) if orden_id else None
+    if local is not None:
+        restante = ', como pago restante' if REMAINDER_SUFFIX_RE.search(orden_id) else ''
+        where = f'esta web (orden #{local.order_number}{restante})'
+    else:
+        hecho = str(uso.get('hecho_por') or '').strip()
+        # `plataforma` es el nombre de la clave de API que usó el pago (ej. "3sticket").
+        # `misma_plataforma` solo dice si fue la misma clave que pregunta, no el nombre.
+        name = str(uso.get('plataforma') or uso.get('api_nombre') or uso.get('api') or uso.get('usado_por') or '').strip()
+        name = name or api_name(hecho)
+        if not name and hecho:
+            name = f'Referencias, a mano ({hecho})'
+        if not name and not orden_id:
+            return ''
+        where = (name or 'otro sistema') + (f' (orden {orden_id})' if orden_id else '')
+    when = str(uso.get('usado_en') or '').strip()
+    return where + (f', el {when}' if when else '')
+
+
+def _use_from_response(data, pago):
+    """El "uso" del pago (quién y en qué orden) si la respuesta de verificar-pago lo trae."""
+    for source in (pago.get('uso'), data.get('uso')):
+        if isinstance(source, dict) and any(
+            source.get(k) for k in ('orden_id', 'plataforma', 'hecho_por', 'api', 'api_nombre', 'usado_por')
+        ):
+            return source
+    # La respuesta de /api/verificar-pago trae `plataforma` y `orden_id` en el nivel de arriba.
+    keys = ('orden_id', 'plataforma', 'misma_plataforma', 'hecho_por', 'api', 'api_nombre', 'usado_por', 'usado_en', 'origen')
+    if any(data.get(k) for k in keys):
+        return {k: data.get(k) for k in keys if data.get(k) is not None and data.get(k) != ''}
+    return None
+
+
+def _lookup_use(digits, amount, bank):
+    """Si la respuesta no dice quién usó el pago, se busca en la lista de pagos usados (permiso «Ver pagos»)."""
+    key = digits[-6:]
+    pagos, error = list_payments(q=key, estado='usado', por_pagina=20, bank=bank)
+    if error:
+        return None
+    matches = [p for p in pagos if _digits(p.get('referencia')).endswith(key) and isinstance(p.get('uso'), dict)]
+    exact = [p for p in matches if _same_amount(p.get('monto'), amount)]
+    chosen = (exact or matches)[:1]
+    return chosen[0]['uso'] if chosen else None
+
+
+# ─── Verificar el pago de una orden ──────────────────────────────────────────
+
+def _claim_if_covers(order, digits, amount, bank, order_day):
+    """Referencias solo aprueba con el monto exacto. Si el cliente pagó de más (o menos, dentro de la tolerancia de pagos de
+    Admin → Configuración, la misma regla que con Pabilo), se busca ese pago en la lista del banco y se toma para esta orden con «asignar», igual que el botón «Asignar pago
+    a mano». Solo si hay un único pago con esa referencia, del día de la orden o del anterior. Devuelve el resultado (verificado,
+    o el aviso con cuánto falta), o None si no se pudo saber más (queda el aviso de siempre)."""
+    from .payment_verification import PABILO_MIN_ACCEPTANCE_RATIO, _covers_order, find_order_using_payment_id
+    info = BANKS[bank]
+    pagos, error = list_payments(q=digits[-6:], por_pagina=20, bank=bank)
+    if error:
+        return None
+    days = {
+        order_day.isoformat(),
+        (order_day - timedelta(days=1)).isoformat(),
+        (order_day + timedelta(days=1)).isoformat(),
+    }
+    matches = [p for p in pagos if p.get('id') is not None and str(p.get('fecha') or '')[:10] in days
+               and _digits(p.get('referencia')).lstrip('0').endswith(digits.lstrip('0'))]
+    # Ya tomado para esta orden en un intento anterior (se cortó antes de guardarlo en la tienda): se da por verificado.
+    mine = [p for p in matches if REMAINDER_SUFFIX_RE.sub('', str((p.get('uso') or {}).get('orden_id') or '')) == str(order.order_number)]
+    available = [p for p in matches if str(p.get('estado') or '').lower() == 'disponible']
+    if mine:
+        pago = mine[0]
+    elif len(available) == 1:
+        pago = available[0]
+    else:
+        return None
+    try:
+        paid = Decimal(str(pago.get('monto'))).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    covered, missing = _covers_order(order, paid)
+    if not covered:
+        return _result(f'El pago {info["de"]} existe pero es de Bs {paid} y la orden pide Bs {amount} (faltan Bs {missing}). '
+                       'No se aprueba sola: un operador la revisa a mano (botón «Asignar pago a mano»).', bank, ok=False)
+    verification_id = f'{bank}:{pago["id"]}'
+    if find_order_using_payment_id(verification_id, order.id) is not None:
+        return None
+    if not mine:
+        _data, error = _referencias_call('POST', ASSIGN_PATH, bank, body={'pago_id': int(pago['id']), 'orden_id': str(order.order_number)},
+                                         forbidden=_permission_message('Gestionar pagos', bank))
+        if error:
+            return _result(f'El pago {info["de"]} de Bs {paid} cubre la orden (Bs {amount}), pero no se pudo tomar en Referencias: '
+                           f'{error}', bank, ok=False)
+    extra = (paid - amount).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    tolerance_pct = int((Decimal('1') - PABILO_MIN_ACCEPTANCE_RATIO) * 100)
+    detail = (f'Pagó Bs {paid} y la orden era de Bs {amount} (Bs {extra} de más).' if extra >= 0 else
+              f'Pagó Bs {paid} y la orden era de Bs {amount} (Bs {-extra} menos, dentro de la tolerancia de {tolerance_pct} %).')
+    return _result(f'Pago verificado correctamente en {info["label"]} (Referencias). {detail}', bank, verified=True,
+                   verification_id=verification_id, is_new=not mine, expected_amount=str(amount), minimum_amount=str(amount),
+                   reported_amount=str(paid), resolved_reference=str(pago.get('referencia') or '') or digits,
+                   resolved_reference_source='manual', note=detail, response={'codigo': 'asignado', 'pago': pago})
+
+
+def verify_order_by_referencias(order):
+    """Pregunta a Referencias por el pago de esta orden. Devuelve el mismo tipo de resultado que `verify_order_payment` (Pabilo)."""
+    from .payment_verification import get_order_reference_candidates
+    from .timezone import now_ve, to_ve
+
+    bank = order_bank(order) or DEFAULT_BANK
+    info = BANKS[bank]
+    base_url, api_key = get_referencias_env(bank)
+    if not base_url or not api_key:
+        return _result(f'Falta la clave de Referencias {info["de"]} en el servidor ({info["config_key"]}): no se puede verificar '
+                       f'el pago solo. Un operador lo revisa a mano.', bank, ok=False, requestable=False)
+
+    # Referencias quita los ceros de la izquierda antes de comparar ("097067" son 5 cifras) y con 4 o 5 pide también la fecha del
+    # pago, que se manda sola (la del día de la orden y la del anterior). Menos de 4: a mano. Una referencia larga solo aparece si
+    # el banco la guardó igual: el comprobante puede decir 192413269111 y el BDV 0050913269111, que solo coinciden en los últimos 6.
+    # Por eso primero se prueban las completas (la escrita y la del comprobante) y, si no aparecen, sus últimos 6.
+    digit_refs = [(c, _digits(c['reference'])) for c in get_order_reference_candidates(order)]
+    candidates = []
+    for candidate, digits in digit_refs + [(c, d[-6:]) for c, d in digit_refs]:
+        if len(digits.lstrip('0')) >= REFERENCE_MIN_DIGITS and all(digits != c['digits'] for c in candidates):
+            candidates.append({**candidate, 'digits': digits})
+    if not candidates:
+        return _result(f'La referencia {info["de"]} es muy corta o no se leyó (mínimo {REFERENCE_MIN_DIGITS} números): no se '
+                       'consulta. Un operador la revisa a mano.', bank, ok=False, requestable=False)
+
+    amount = expected_bs(order)
+    if amount is None:
+        return _result(f'La orden no tiene un monto válido en Bs para comparar con el pago {info["de"]}.', bank,
+                       ok=False, requestable=False)
+
+    headers = {'X-API-Key': api_key, 'Content-Type': 'application/json'}
+    order_day = (to_ve(order.created_at) or now_ve()).date()
+    # Para referencias de 5 dígitos Referencias exige una fecha. No se le
+    # pregunta al cliente: se prueban los días alrededor de la orden (por si
+    # pagó justo antes o después de medianoche) y el día de hoy.
+    short_days = []
+    for day in (order_day, order_day - timedelta(days=1), order_day + timedelta(days=1),
+                (to_ve(datetime.utcnow()) or now_ve()).date()):
+        if day not in short_days:
+            short_days.append(day)
+    last_soft = None
+    used_result = None      # "ya usado": manda sobre los demás avisos (salvo que otra referencia del comprobante sí sea válida)
+    manual_result = None    # el primer aviso para revisar a mano (monto distinto, revisión, anterior al corte...)
+    attempts = [
+        (candidate, day)
+        for candidate in candidates
+        for day in ((None,) if len(candidate['digits'].lstrip('0')) >= 6 else short_days)
+    ]
+    skip = set()    # referencias que ya dieron una respuesta definitiva (no se prueba con otra fecha)
+    for candidate, day in attempts:
+        if candidate['digits'] in skip:
+            continue
+        body = {'referencia': candidate['digits'], 'monto': f'{amount:.2f}', 'orden_id': str(order.order_number)}
+        if day is not None:
+            body['fecha'] = day.isoformat()
+        try:
+            resp = requests.post(f'{base_url}{VERIFY_PATH}', json=body, headers=headers, timeout=TIMEOUT)
+        except requests.RequestException:
+            return _result('No se pudo consultar Referencias en este momento. Se vuelve a intentar solo.', bank)
+        try:
+            data = resp.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            return _result(f'Referencias respondió HTTP {resp.status_code} sin datos. Se vuelve a intentar solo.', bank)
+
+        code = str(data.get('codigo') or '').strip().lower()
+        pago = data.get('pago') if isinstance(data.get('pago'), dict) else {}
+        safe = {'codigo': code, 'mensaje': str(data.get('mensaje') or '')[:300], 'pago': pago, 'http': resp.status_code,
+                'referencia': candidate['digits'], 'fecha': body.get('fecha')}
+
+        if resp.status_code in (401, 403):
+            return _result(_http_message(resp.status_code, bank), bank, ok=False, response=safe)
+        if resp.status_code == 429:
+            return _result('Referencias pidió esperar un momento (muchas consultas). Se vuelve a intentar solo.', bank,
+                           rate_limited=True, response=safe)
+
+        if data.get('ok') and code in ('aprobado', 'ya_aprobado'):
+            pago_id = str(pago.get('id') or '').strip()
+            try:
+                reported = Decimal(str(pago.get('monto'))).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+            except (InvalidOperation, TypeError, ValueError):
+                reported = amount
+            bank_reference = str(pago.get('referencia') or '').strip() or candidate['reference']
+            source_message = ' Se usó la referencia extraída del comprobante.' if candidate['source'] == 'ai' else ''
+            return _result(
+                f'Pago verificado correctamente en {info["label"]} (Referencias). Monto: Bs {reported}.{source_message}'.strip(),
+                bank,
+                verified=True,
+                verification_id=f'{bank}:{pago_id}' if pago_id else f'{bank}:orden:{order.order_number}',
+                is_new=code == 'aprobado',
+                expected_amount=str(amount), minimum_amount=str(amount), reported_amount=str(reported),
+                resolved_reference=bank_reference, resolved_reference_source=candidate['source'],
+                response=safe,
+            )
+
+        if code == 'usado':
+            # Quién lo usó (el nombre de su clave de API en Referencias) y en qué orden: con eso se le explica al cliente.
+            skip.add(candidate['digits'])
+            if used_result is None:
+                uso = _use_from_response(data, pago) or _lookup_use(candidate['digits'], amount, bank)
+                where = describe_use(uso)
+                message = (f'ATENCIÓN, PAGO YA USADO: esa referencia {info["de"]} ya se usó en {where}. ' if where else
+                           f'ATENCIÓN, PAGO YA USADO: esa referencia {info["de"]} ya la usó otra orden. ')
+                used_result = _result(message + 'No se aprueba sola: un operador debe revisarlo con el cliente.', bank, ok=False,
+                                      used_by=where, response={**safe, 'uso': uso})
+            continue   # se prueba la otra referencia (la del comprobante), si hay
+
+        if code == 'monto_no_coincide':
+            claimed = _claim_if_covers(order, candidate['digits'], amount, bank, order_day)
+            if claimed is not None and claimed.get('verified'):
+                return {**claimed, 'resolved_reference_source': candidate['source']}
+            if claimed is not None:
+                skip.add(candidate['digits'])
+                manual_result = manual_result or {**claimed, 'response': safe}
+                continue
+
+        if code in RETRY_CODES or (not code and resp.status_code >= 500):
+            last_soft = _result(f'El pago todavía no aparece en {info["label"]} (Referencias). Se vuelve a intentar solo.', bank,
+                                response=safe)
+            continue   # probar la otra fecha o la otra referencia, si hay
+
+        skip.add(candidate['digits'])
+        if manual_result is None:
+            template = MANUAL_MESSAGES.get(code)
+            message = template.format(de=info['de']) if template else (
+                f"Referencias no aprobó el pago: {safe['mensaje'] or 'sin detalle'} (HTTP {resp.status_code}). Un operador lo revisa a mano.")
+            manual_result = _result(message, bank, ok=False, response=safe)
+
+    return (used_result or manual_result or last_soft
+            or _result(f'No se pudo consultar una referencia {info["de"]} válida para esta orden.', bank, ok=False))
+
+
+# ─── Estado de la conexión (Admin → APIs) ────────────────────────────────────
+
+def referencias_status(bank=DEFAULT_BANK):
+    """¿La clave funciona? Si puede verificar pagos, el resumen de hoy y el estado de cada cuenta (en el BDV, el lector que
+    entra al banco: conectado, datos rechazados, pausado...). Nunca devuelve la clave. (dict, http_status)"""
+    bank = normalize_bank(bank)
+    base_url, api_key = get_referencias_env(bank)
+    if not base_url or not api_key:
+        return {'ok': False, 'error': f'Todavía no hay clave de Referencias {BANKS[bank]["de"]} en el VPS.'}, 400
+    headers = {'X-API-Key': api_key}
+
+    # ¿Puede verificar? Un pedido vacío responde 400 (faltan datos) con el permiso, 403 sin él y 401 con una clave mala.
+    try:
+        probe = requests.post(f'{base_url}{VERIFY_PATH}', json={}, headers=headers, timeout=15)
+    except requests.RequestException:
+        return {'ok': False, 'error': 'No se pudo conectar con Referencias. Prueba de nuevo en un rato.'}, 502
+    if probe.status_code == 401:
+        return {'ok': False, 'error': _http_message(401, bank)}, 502
+    can_verify = False if probe.status_code == 403 else (True if probe.status_code in (400, 404, 422) else None)
+
+    summary = accounts = None
+    try:
+        resp = requests.get(f'{base_url}{SUMMARY_PATH}', headers=headers, timeout=15)
+        data = resp.json() if resp.status_code == 200 else None
+        if isinstance(data, dict) and isinstance(data.get('resumen'), dict):
+            r = data['resumen']
+            summary = {
+                'pagos_hoy': r.get('pagos_hoy'), 'disponibles_hoy': r.get('disponibles_hoy'),
+                'ultimo_envio_bot': r.get('ultimo_envio_bot'),
+                'cuentas': [
+                    {'alias': c.get('alias'), 'banco': c.get('banco'), 'ultimos_digitos': c.get('ultimos_digitos'), 'activo': c.get('activo')}
+                    for c in (r.get('cuentas') or []) if isinstance(c, dict)
+                ],
+            }
+        resp = requests.get(f'{base_url}{ACCOUNTS_PATH}', headers=headers, timeout=15)
+        data = resp.json() if resp.status_code == 200 else None
+        if isinstance(data, dict) and isinstance(data.get('cuentas'), list):
+            accounts = []
+            for c in data['cuentas']:
+                if not isinstance(c, dict):
+                    continue
+                lector = c.get('lector') if isinstance(c.get('lector'), dict) else {}
+                accounts.append({
+                    'alias': c.get('alias'), 'ultimos_digitos': c.get('ultimos_digitos'), 'activo': c.get('activo'),
+                    'conectada': c.get('conectada'), 'ultimo_envio': c.get('ultimo_envio'),
+                    'lector_estado': lector.get('estado'), 'lector_mensaje': lector.get('mensaje'),
+                    'lector_ultima_lectura': lector.get('ultima_lectura'), 'lector_encendido': lector.get('encendido'),
+                })
+    except (requests.RequestException, ValueError):
+        pass
+    return {'ok': True, 'banco': BANKS[bank]['label'], 'can_verify': can_verify, 'summary': summary, 'accounts': accounts}, 200
+
+
+# ─── Asignar un pago a mano (Admin → orden) ──────────────────────────────────
+# Para cuando la verificación sola no sirve: un pago restante, o el banco cambió la referencia que le dio al cliente.
+# El admin busca el pago en los movimientos del banco y lo asigna a la orden. En Referencias un pago asignado queda USADO
+# para siempre: no se puede volver a asignar a ninguna otra orden (responde 409).
+
+def _permission_message(permission, bank):
+    info = BANKS[normalize_bank(bank)]
+    return (f'La clave de Referencias {info["de"]} no tiene el permiso «{permission}». Crea una clave de API de Referencias '
+            f'{info["de"]} con «Verificar pagos», «Ver pagos» y «Gestionar pagos» y colócala con {info["command"]}.')
+
+
+def _referencias_call(method, path, bank, params=None, body=None, forbidden=''):
+    """(datos, error). `error` vacío = la llamada salió bien."""
+    info = BANKS[normalize_bank(bank)]
+    base_url, api_key = get_referencias_env(bank)
+    if not base_url or not api_key:
+        return None, f'Todavía no hay clave de Referencias {info["de"]} en el VPS ({info["command"]}).'
+    headers = {'X-API-Key': api_key}
+    try:
+        if method == 'POST':
+            resp = requests.post(f'{base_url}{path}', json=body or {}, headers=headers, timeout=TIMEOUT)
+        else:
+            resp = requests.get(f'{base_url}{path}', params=params or {}, headers=headers, timeout=TIMEOUT)
+    except requests.RequestException:
+        return None, 'No se pudo conectar con Referencias. Prueba de nuevo en un rato.'
+    try:
+        data = resp.json()
+    except ValueError:
+        data = None
+    if resp.status_code == 401:
+        return None, _http_message(401, bank)
+    if resp.status_code == 403:
+        return None, forbidden or _http_message(403, bank)
+    if resp.status_code == 429:
+        return None, 'Referencias pidió esperar un momento (muchas consultas). Prueba de nuevo en un minuto.'
+    if not isinstance(data, dict):
+        return None, f'Referencias respondió HTTP {resp.status_code} sin datos.'
+    if resp.status_code >= 400 or data.get('ok') is False:
+        return None, str(data.get('mensaje') or data.get('error') or f'Referencias respondió HTTP {resp.status_code}.')
+    return data, ''
+
+
+def list_payments(q='', fecha='', estado='', por_pagina=50, bank=DEFAULT_BANK):
+    """Pagos del banco en Referencias (GET /api/v1/referencias/pagos). `q` = final de la referencia o monto. (pagos, error)"""
+    params = {k: v for k, v in (('q', q), ('fecha', fecha), ('estado', estado), ('por_pagina', por_pagina)) if v}
+    data, error = _referencias_call('GET', LIST_PATH, bank, params=params, forbidden=_permission_message('Ver pagos', bank))
+    if error:
+        return [], error
+    return [p for p in data.get('pagos') or [] if isinstance(p, dict)], ''
+
+
+def get_payment(pago_id, bank=DEFAULT_BANK):
+    """Un pago con su uso (GET /api/v1/referencias/pagos/<id>). (pago, error)"""
+    data, error = _referencias_call('GET', f'{LIST_PATH}/{int(pago_id)}', bank, forbidden=_permission_message('Ver pagos', bank))
+    if error:
+        return None, error
+    pago = data.get('pago') if isinstance(data.get('pago'), dict) else data
+    return (pago, '') if pago.get('id') is not None else (None, 'Referencias no devolvió ese pago.')
+
+
+def payment_view(pago, current_order=None):
+    """Lo que el admin necesita ver de un pago: datos, estado y dónde se usó (su orden de la tienda o el sistema que lo usó)."""
+    uso = pago.get('uso') if isinstance(pago.get('uso'), dict) else {}
+    orden_id = str(uso.get('orden_id') or '').strip()
+    local = _local_order(orden_id) if orden_id else None
+    return {
+        'id': pago.get('id'),
+        'referencia': str(pago.get('referencia') or ''),
+        'fecha': str(pago.get('fecha') or ''),
+        'hora': str(pago.get('hora') or ''),
+        'monto': pago.get('monto'),
+        'estado': str(pago.get('estado') or '').lower(),
+        'cuenta': str(pago.get('cuenta') or ''),
+        'uso': {
+            'orden_id': orden_id,
+            'origen': str(uso.get('origen') or ''),
+            'usado_en': str(uso.get('usado_en') or ''),
+            'hecho_por': str(uso.get('hecho_por') or ''),
+            'plataforma': str(uso.get('plataforma') or ''),
+            'misma_plataforma': bool(uso.get('misma_plataforma')),
+            'api': api_name(uso.get('hecho_por')) or str(uso.get('plataforma') or ''),
+            'descripcion': describe_use(uso),
+            'esta_orden': bool(local is not None and current_order is not None and local.id == current_order.id),
+            'restante': bool(orden_id and REMAINDER_SUFFIX_RE.search(orden_id)),
+            'local_id': local.id if local is not None else None,
+            'local_number': local.order_number if local is not None else None,
+        } if orden_id else None,
+    }
+
+
+def order_reference_keys(order):
+    """Finales de 6 dígitos de las referencias que conoce la orden (la del cliente, la del comprobante y las de pagos restantes)."""
+    from .payment_verification import MIN_REFERENCE_LENGTH, counted_remainder_references
+    keys = []
+    for ref in [order.payment_reference, order.ai_extracted_reference] + counted_remainder_references(order):
+        digits = _digits(ref)
+        if len(digits) >= MIN_REFERENCE_LENGTH and digits.strip('0'):
+            key = digits[-MIN_REFERENCE_LENGTH:]
+            if key not in keys:
+                keys.append(key)
+    return keys
+
+
+def payment_uses_for_order(order):
+    """Los pagos del banco de la orden que coinciden con sus referencias, con su estado y dónde se usaron. (vistas, error)"""
+    bank = order_bank(order) or DEFAULT_BANK
+    found, error = {}, ''
+    for key in order_reference_keys(order):
+        pagos, error = list_payments(q=key, por_pagina=20, bank=bank)
+        if error:
+            break
+        for pago in pagos:
+            if _digits(pago.get('referencia')).endswith(key):
+                found.setdefault(pago.get('id'), pago)
+    return [payment_view(p, order) for p in found.values()], error
+
+
+def assignment_kind(order):
+    """'pago' si la orden todavía no tiene pago, 'restante' si está esperando lo que falta, None si ya está pagada o cerrada."""
+    if order.status != 'pending':
+        return None
+    if order.awaiting_payment_completion:
+        return 'restante'
+    if order.payment_verified_at:
+        return None
+    return 'pago'
+
+
+def assign_payment_to_order(order, pago_id, admin_name=''):
+    """Asigna a mano un pago del banco de la orden: primero en Referencias (queda USADO por esta orden) y luego en la tienda,
+    igual que si se hubiera verificado solo (o como pago restante). {'ok', 'message'}"""
+    from ..models import db
+    from .payment_verification import (
+        _covers_order, _get_expected_order_amount, _split_list, apply_underpaid_verification,
+        find_order_using_payment_id, record_remainder_reference, stamp_verified_payment,
+    )
+
+    bank = order_bank(order) or DEFAULT_BANK
+    kind = assignment_kind(order)
+    if kind is None:
+        return {'ok': False, 'message': 'Esta orden ya tiene su pago completo (o no está pendiente): no hace falta asignar otro.'}
+    pago, error = get_payment(pago_id, bank)
+    if error:
+        return {'ok': False, 'message': error}
+
+    view = payment_view(pago, order)
+    estado = view['estado']
+    if estado != 'disponible':
+        if estado == 'usado':
+            where = (view['uso'] or {}).get('descripcion') or 'otra orden'
+            return {'ok': False, 'message': f'Ese pago ya se usó en {where}: no se puede volver a asignar.'}
+        reasons = {
+            'revision': 'Ese pago está en revisión en Referencias: resuélvelo allá primero.',
+            'bloqueado': 'Ese pago es anterior a la fecha de corte de la cuenta: desbloquéalo en Referencias primero.',
+        }
+        return {'ok': False, 'message': reasons.get(estado, f'Ese pago no está disponible (estado: {estado or "desconocido"}).')}
+
+    verification_id = f'{bank}:{view["id"]}'
+    other = find_order_using_payment_id(verification_id, order.id)
+    if other is not None:
+        return {'ok': False, 'message': f'Ese pago ya cuenta en la orden #{other.order_number}.'}
+    try:
+        amount = Decimal(str(view['monto'])).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    except (InvalidOperation, TypeError, ValueError):
+        amount = Decimal('0')
+    if amount <= 0:
+        return {'ok': False, 'message': 'Referencias no informó un monto válido para ese pago.'}
+
+    orden_id = str(order.order_number)
+    if kind == 'restante':
+        orden_id = f'{order.order_number}-R{len(_split_list(order.remainder_verification_ids)) + 1}'
+    data, error = _referencias_call('POST', ASSIGN_PATH, bank, body={'pago_id': int(view['id']), 'orden_id': orden_id},
+                                    forbidden=_permission_message('Gestionar pagos', bank))
+    if error:
+        return {'ok': False, 'message': error}
+
+    reference = view['referencia'] or str(view['id'])
+    expected, _ = _get_expected_order_amount(order)
+    if kind == 'pago':
+        verification = {
+            'verified': True, 'verification_id': verification_id, 'resolved_reference': reference,
+            'reported_amount': str(amount), 'expected_amount': str(expected) if expected is not None else '',
+        }
+        covered, missing = _covers_order(order, amount)
+        if covered:
+            stamp_verified_payment(order, verification)
+            result = 'La orden quedó pagada. Ya puedes aprobarla.'
+        else:
+            verification['missing_amount'] = str(missing) if missing is not None else ''
+            covered, missing = apply_underpaid_verification(order, verification)
+            result = (f'Falta Bs {missing}: la orden quedó esperando el pago restante.' if not covered
+                      else 'La orden quedó pagada. Ya puedes aprobarla.')
+    else:
+        record_remainder_reference(order, reference, verification_id)
+        paid = (Decimal(str(order.paid_amount_bs or 0)) + amount).quantize(Decimal('0.01'))
+        order.paid_amount_bs = paid
+        covered, missing = _covers_order(order, paid)
+        if covered:
+            order.awaiting_payment_completion = False
+            order.payment_verified_at = order.payment_verified_at or datetime.utcnow()
+            result = f'Con este pago restante la orden quedó pagada (total Bs {paid}). Ya puedes aprobarla.'
+        else:
+            result = f'Pago restante sumado (total Bs {paid}). Todavía falta Bs {missing}.'
+
+    when = f'{view["fecha"]} {view["hora"]}'.strip()
+    note = (f'[Admin] Pago {bank_label(bank)} asignado a mano{" por " + admin_name if admin_name else ""} como '
+            f'{"pago de la orden" if kind == "pago" else "pago restante"}: ref {reference}, Bs {amount}'
+            f'{" (" + when + ")" if when else ""}, pago #{view["id"]} de Referencias ({orden_id}). {result}')
+    order.notes = ((order.notes or '') + '\n' + note).strip()
+    order.updated_at = datetime.utcnow()
+    db.session.commit()
+    return {'ok': True, 'message': result, 'kind': kind}

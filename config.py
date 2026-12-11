@@ -67,6 +67,9 @@ class Config:
     PAYMENT_MIN_DATE = os.environ.get('PAYMENT_MIN_DATE', '').strip()
     PABILO_BASE_URL = os.environ.get('PABILO_BASE_URL', 'https://api.pabilo.app')
     PABILO_TIMEOUT = int(os.environ.get('PABILO_TIMEOUT', 30))
+    # Referencias (Bancamiga): verificación por referencia + monto + número de orden.
+    REFERENCIAS_BASE_URL = os.environ.get('REFERENCIAS_BASE_URL', 'https://3srevendedores.uk').strip()
+    REFERENCIAS_API_KEY = os.environ.get('REFERENCIAS_API_KEY', '').strip()
     SCRAPE_ENABLED = os.environ.get('SCRAPE_ENABLED', 'true').strip().lower() == 'true'
     MAIL_SERVER = os.environ.get('MAIL_SERVER', 'smtp.gmail.com')
     MAIL_PORT = int(os.environ.get('MAIL_PORT', 587))

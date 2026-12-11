@@ -297,7 +297,7 @@
         {% endif %}
         {% if order.payment_verification_id %}
         <div class="detail-row">
-            <span class="detail-label">Verificación Pabilo</span>
+            <span class="detail-label">{{ 'ID del pago (Referencias)' if is_referencias else 'Verificación Pabilo' }}</span>
             <span class="detail-value">{{ order.payment_verification_id }}</span>
         </div>
         {% endif %}
@@ -420,13 +420,81 @@
 
         {% if order.status not in ('rejected', 'refunded') %}
         <div style="margin-top:18px;padding-top:18px;border-top:1px solid var(--border-color)">
-            <h3 style="margin-bottom:12px">Verificación Pabilo</h3>
+            <h3 style="margin-bottom:12px">{{ ('Pago ' ~ referencias_label ~ ' (Referencias)') if is_referencias else 'Verificación Pabilo' }}</h3>
+            {% if is_referencias %}
+            <style>
+                .bmg-panel { display:grid; gap:12px; margin-bottom:16px; }
+                .bmg-list { display:grid; gap:8px; margin-top:6px; }
+                .bmg-pay { display:flex; gap:10px; align-items:center; justify-content:space-between; flex-wrap:wrap; padding:10px 12px; border:1px solid var(--border-color); border-radius:10px; background:var(--bg-secondary); font-size:13px; }
+                .bmg-pay-main { display:flex; flex-direction:column; gap:3px; min-width:0; }
+                .bmg-pay-ref { font-family:ui-monospace,Consolas,monospace; font-weight:700; word-break:break-all; }
+                .bmg-pay-meta { color:var(--text-muted); font-size:12px; }
+                .bmg-side { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+                .bmg-state { font-size:11px; font-weight:700; padding:3px 8px; border-radius:999px; white-space:nowrap; }
+                .bmg-state.ok { background:rgba(34,197,94,.15); color:#4ade80; }
+                .bmg-state.used { background:rgba(248,113,113,.15); color:#fca5a5; }
+                .bmg-state.warn { background:rgba(245,158,11,.15); color:#fbbf24; }
+                .bmg-used-btn { border-color:rgba(248,113,113,.45) !important; color:#fca5a5 !important; text-decoration:none; }
+                .bmg-modal { position:fixed; inset:0; background:rgba(0,0,0,.65); display:none; align-items:center; justify-content:center; z-index:1000; padding:16px; }
+                .bmg-modal.open { display:flex; }
+                .bmg-modal-box { background:var(--bg-card); border:1px solid var(--border-color); border-radius:14px; width:min(760px,100%); max-height:88vh; overflow:auto; padding:18px; }
+                .bmg-search { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; margin:14px 0; }
+                .bmg-search .form-group { margin:0; flex:1; min-width:160px; }
+            </style>
+            <div class="bmg-panel" id="bmgPanel" data-mode="{{ bancamiga_mode or '' }}"
+                 data-uso-url="{{ url_for('admin_bp.order_bancamiga_uso', order_id=order.id) }}"
+                 data-pagos-url="{{ url_for('admin_bp.order_bancamiga_pagos', order_id=order.id) }}"
+                 data-asignar-url="{{ url_for('admin_bp.order_bancamiga_asignar', order_id=order.id) }}">
+                <div>
+                    <strong style="font-size:13px">Esta referencia en {{ referencias_label }}</strong>
+                    <div id="bmgUso" class="bmg-list"><span class="bmg-pay-meta">Buscando en Referencias…</span></div>
+                </div>
+                {% if bancamiga_mode %}
+                <div>
+                    <button type="button" class="btn-primary" id="bmgOpen">🔎 Asignar pago a mano{% if bancamiga_mode == 'restante' %} (pago restante){% endif %}</button>
+                    <small style="display:block;margin-top:6px;color:var(--text-muted)">
+                        Para un pago restante o cuando el banco cambió la referencia: buscas el pago en los movimientos de {{ referencias_label }} y lo
+                        asignas a esta orden. Un pago asignado queda usado y no se puede asignar a ninguna otra orden.
+                    </small>
+                </div>
+                {% endif %}
+            </div>
+            {% if bancamiga_mode %}
+            <div class="bmg-modal" id="bmgModal" role="dialog" aria-modal="true" aria-labelledby="bmgTitle">
+                <div class="bmg-modal-box">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+                        <h3 id="bmgTitle" style="margin:0">Asignar pago de {{ referencias_label }}{{ ' (pago restante)' if bancamiga_mode == 'restante' }}</h3>
+                        <button type="button" class="btn-secondary" id="bmgClose" aria-label="Cerrar">✕</button>
+                    </div>
+                    <p class="bmg-pay-meta" style="margin:8px 0 0">
+                        {% if bancamiga_expected %}Monto de la orden: <strong>Bs {{ bancamiga_expected }}</strong>.{% endif %}
+                        {% if bancamiga_mode == 'restante' and remainder_missing %} Falta: <strong>Bs {{ remainder_missing }}</strong>.{% endif %}
+                        Busca por el final de la referencia o por el monto. Borra la fecha para buscar en todos los días.
+                    </p>
+                    <form class="bmg-search" id="bmgSearch">
+                        <div class="form-group">
+                            <label for="bmgQ">Referencia (final) o monto</label>
+                            <input id="bmgQ" type="text" inputmode="decimal" autocomplete="off" placeholder="Ej: 345678 o 812">
+                        </div>
+                        <div class="form-group">
+                            <label for="bmgFecha">Fecha del pago</label>
+                            <input id="bmgFecha" type="date" value="{{ order_date_ve }}">
+                        </div>
+                        <label class="check-label" style="margin:0 0 10px"><input type="checkbox" id="bmgSolo" checked> Solo sin usar</label>
+                        <button type="submit" class="btn-primary">Buscar</button>
+                    </form>
+                    <div id="bmgResults" class="bmg-list"><span class="bmg-pay-meta">Los pagos aparecen aquí.</span></div>
+                </div>
+            </div>
+            {% endif %}
+            {% endif %}
             {% if order.payment_verification_raw_response %}
             <details style="margin-bottom:12px">
-                <summary style="cursor:pointer;font-size:12px;color:var(--text-muted)">Ver respuesta completa de Pabilo (última verificación)</summary>
+                <summary style="cursor:pointer;font-size:12px;color:var(--text-muted)">Ver respuesta completa {{ 'de Referencias' if is_referencias else 'de Pabilo' }} (última verificación)</summary>
                 <pre style="margin-top:8px;padding:10px;background:var(--bg-secondary);border-radius:6px;font-size:11px;overflow-x:auto;white-space:pre-wrap;word-break:break-word">{{ order.payment_verification_raw_response }}</pre>
             </details>
             {% endif %}
+            {% if not is_referencias %}
             {% if payment_method_config and payment_method_config.pabilo_requires_phone_dni %}
             <p style="margin:0 0 12px;color:var(--text-muted)">
                 Esta orden se revalida con el telefono, la cedula del pagador y el monto guardado en la orden.
@@ -477,6 +545,7 @@
             <form method="POST" action="{{ url_for('admin_bp.order_reverify_payment', order_id=order.id) }}" style="margin-top:10px">
                 <button type="submit" class="btn-primary">Validar recarga con referencia actual</button>
             </form>
+            {% endif %}
             {% endif %}
         </div>
         {% endif %}
@@ -1013,6 +1082,133 @@
             })
             .finally(function () { btn.disabled = false; });
     });
+})();
+</script>
+<script>
+// Bancamiga (Referencias): panel "Esta referencia en Bancamiga" (dónde se usó cada pago) y buscador para asignar a mano.
+(function () {
+    var panel = document.getElementById('bmgPanel');
+    if (!panel) return;
+    var mode = panel.dataset.mode || '';
+    var usoBox = document.getElementById('bmgUso');
+    var modal = document.getElementById('bmgModal');
+    var results = document.getElementById('bmgResults');
+
+    function el(tag, cls, text) {
+        var n = document.createElement(tag);
+        if (cls) n.className = cls;
+        if (text !== undefined && text !== null) n.textContent = text;
+        return n;
+    }
+    function money(v) {
+        var n = Number(v);
+        return isFinite(n) ? 'Bs ' + n.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
+    }
+    function stateBadge(p) {
+        var map = { disponible: ['ok', 'Sin usar'], usado: ['used', 'Usado'], revision: ['warn', 'En revisión'], bloqueado: ['warn', 'Anterior al corte'] };
+        var s = map[p.estado] || ['warn', p.estado || '—'];
+        return el('span', 'bmg-state ' + s[0], s[1]);
+    }
+    function usedAction(p) {
+        var u = p.uso;
+        if (!u) return null;
+        if (u.esta_orden) return el('span', 'bmg-state ok', u.restante ? '✓ Pago restante de esta orden' : '✓ Usado en esta orden');
+        var label = 'Este pago fue usado en la orden ' + (u.local_number ? '#' + u.local_number : u.orden_id) + (u.restante ? ' (pago restante)' : '');
+        if (u.url) {
+            var a = el('a', 'btn-sm btn-outline bmg-used-btn', label + ' ↗');
+            a.href = u.url;
+            a.target = '_blank';
+            a.rel = 'noopener';
+            return a;
+        }
+        // Usado en otro sistema conectado a la misma cuenta: se dice cuál (el nombre de su clave de API, p. ej. 3sticket).
+        return el('span', 'bmg-state used', 'Este pago ya se usó en ' + (u.descripcion || ('otro sistema (orden ' + u.orden_id + ')')));
+    }
+    function row(p, withAssign) {
+        var r = el('div', 'bmg-pay');
+        var main = el('div', 'bmg-pay-main');
+        main.appendChild(el('span', 'bmg-pay-ref', 'Ref ' + (p.referencia || '—')));
+        main.appendChild(el('span', 'bmg-pay-meta', money(p.monto) + ' · ' + [p.fecha, p.hora].filter(Boolean).join(' ') + (p.cuenta ? ' · ' + p.cuenta : '')));
+        if (p.uso && p.uso.usado_en) {
+            main.appendChild(el('span', 'bmg-pay-meta', 'Usado el ' + p.uso.usado_en + (p.uso.hecho_por ? ' · ' + p.uso.hecho_por : '')));
+        }
+        r.appendChild(main);
+        var side = el('div', 'bmg-side');
+        side.appendChild(stateBadge(p));
+        var used = usedAction(p);
+        if (used) side.appendChild(used);
+        if (withAssign && mode && p.estado === 'disponible') {
+            var b = el('button', 'btn-sm btn-primary', mode === 'restante' ? 'Asignar como pago restante' : 'Asignar a esta orden');
+            b.type = 'button';
+            b.addEventListener('click', function () { assign(p, b); });
+            side.appendChild(b);
+        }
+        r.appendChild(side);
+        return r;
+    }
+    function fill(box, list, withAssign, emptyText) {
+        box.innerHTML = '';
+        if (!list.length) { box.appendChild(el('span', 'bmg-pay-meta', emptyText)); return; }
+        list.forEach(function (p) { box.appendChild(row(p, withAssign)); });
+    }
+
+    fetch(panel.dataset.usoUrl, { credentials: 'same-origin' })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+            usoBox.innerHTML = '';
+            if (!d.ok) usoBox.appendChild(el('span', 'bmg-state warn', d.error || 'No se pudo consultar Referencias.'));
+            else fill(usoBox, d.pagos || [], false, 'Ningún pago del banco coincide todavía con la referencia de esta orden.');
+            (d.otras_ordenes || []).forEach(function (o) {
+                var a = el('a', 'btn-sm btn-outline bmg-used-btn', 'La referencia ' + o.reference + ' también está en la orden #' + o.order_number + ' ↗');
+                a.href = o.url;
+                a.target = '_blank';
+                a.rel = 'noopener';
+                usoBox.appendChild(a);
+            });
+        })
+        .catch(function () { usoBox.innerHTML = ''; usoBox.appendChild(el('span', 'bmg-state warn', 'No se pudo consultar Referencias.')); });
+
+    if (!modal) return;
+    function search() {
+        var params = new URLSearchParams({
+            q: document.getElementById('bmgQ').value.trim(),
+            fecha: document.getElementById('bmgFecha').value,
+            solo_disponibles: document.getElementById('bmgSolo').checked ? '1' : '0',
+        });
+        results.innerHTML = '';
+        results.appendChild(el('span', 'bmg-pay-meta', 'Buscando…'));
+        fetch(panel.dataset.pagosUrl + '?' + params.toString(), { credentials: 'same-origin' })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                if (!d.ok) { results.innerHTML = ''; results.appendChild(el('span', 'bmg-state warn', d.error || 'No se pudo buscar.')); return; }
+                fill(results, d.pagos || [], true, 'No hay pagos con esos datos.');
+            })
+            .catch(function () { results.innerHTML = ''; results.appendChild(el('span', 'bmg-state warn', 'No se pudo buscar.')); });
+    }
+    function assign(p, btn) {
+        var what = mode === 'restante' ? 'como PAGO RESTANTE de esta orden' : 'a esta orden';
+        if (!confirm('¿Asignar el pago Ref ' + p.referencia + ' de ' + money(p.monto) + ' ' + what + '?\n\nQuedará usado y no se podrá asignar a ninguna otra orden.')) return;
+        btn.disabled = true;
+        btn.textContent = 'Asignando…';
+        fetch(panel.dataset.asignarUrl, {
+            method: 'POST', credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pago_id: p.id }),
+        })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                if (d.ok) { window.location.reload(); return; }
+                btn.disabled = false;
+                btn.textContent = mode === 'restante' ? 'Asignar como pago restante' : 'Asignar a esta orden';
+                alert(d.message || 'No se pudo asignar el pago.');
+            })
+            .catch(function () { btn.disabled = false; alert('No se pudo asignar el pago. Prueba de nuevo.'); });
+    }
+    document.getElementById('bmgOpen').addEventListener('click', function () { modal.classList.add('open'); search(); });
+    document.getElementById('bmgClose').addEventListener('click', function () { modal.classList.remove('open'); });
+    modal.addEventListener('click', function (e) { if (e.target === modal) modal.classList.remove('open'); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') modal.classList.remove('open'); });
+    document.getElementById('bmgSearch').addEventListener('submit', function (e) { e.preventDefault(); search(); });
 })();
 </script>
 {% endblock %}

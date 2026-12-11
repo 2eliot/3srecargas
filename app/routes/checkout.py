@@ -179,14 +179,21 @@ def order_supports_background_payment_verification(order):
     # Binance Pay se verifica con la API de Binance (por la referencia), igual que el banco con Pabilo.
     if getattr(payment_method, 'binance_verify', False):
         return True
+    # Bancamiga se verifica con Referencias (3S Revendedores).
+    if getattr(payment_method, 'bancamiga_verify', False):
+        return True
 
     return bool((payment_method.pabilo_user_bank_id or '').strip())
 
 
 def _verification_provider_label(order):
-    """Quién verifica el pago de esta orden (para los avisos): Binance o Pabilo."""
+    """Quién verifica el pago de esta orden (para los avisos): Binance, Referencias (Bancamiga) o Pabilo."""
     method = PaymentMethod.query.filter_by(code=(order.payment_method or '').strip().lower()).first()
-    return 'Binance' if method is not None and getattr(method, 'binance_verify', False) else 'Pabilo'
+    if method is not None and getattr(method, 'binance_verify', False):
+        return 'Binance'
+    if method is not None and getattr(method, 'bancamiga_verify', False):
+        return 'Referencias (Bancamiga)'
+    return 'Pabilo'
 
 
 def _store_raw_pabilo_response(order, verification):

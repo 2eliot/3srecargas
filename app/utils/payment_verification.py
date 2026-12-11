@@ -563,6 +563,11 @@ def verify_order_payment(order, force_reference=False):
     if is_binance_reference_method(payment_method):
         return verify_order_by_reference(order)
 
+    # Bancamiga: se verifica contra Referencias (3S Revendedores), no contra Pabilo.
+    from .referencias_pagos import is_referencias_method, verify_order_by_referencias
+    if is_referencias_method(payment_method):
+        return verify_order_by_referencias(order)
+
     uses_payer_identity = payment_method_uses_payer_identity_verification(payment_method) and not force_reference
 
     reference_candidates = []

@@ -241,10 +241,10 @@
                     <label class="check-label" style="margin-top:30px;">
                         <input type="checkbox" name="auto_verify_payments" value="1"
                                {% if payment_verify_settings.auto_verify_payments == 'true' %}checked{% endif %}>
-                        Activar verificación automática con Pabilo
+                        Activar verificación automática con Pabilo y Bancamiga
                     </label>
                     <p class="form-hint">
-                        Si está encendido, las órdenes pendientes intentarán verificarse automáticamente en Pabilo.
+                        Si está encendido, las órdenes pendientes intentarán verificarse automáticamente en Pabilo o en Referencias (Bancamiga).
                         Las órdenes automáticas seguirán aprobándose solas cuando corresponda, pero las manuales solo marcarán el pago como verificado y seguirán en revisión manual.
                     </p>
                 </div>
@@ -255,6 +255,17 @@
                     <p class="form-hint">
                         Se envía en el header appKey. Asigna también el UserBankId correcto en cada método de pago.
                     </p>
+                </div>
+                <div class="form-group">
+                    <label for="referencias_api_key">API Key de Referencias (Bancamiga)</label>
+                    <input type="text" id="referencias_api_key" name="referencias_api_key" placeholder="wsk_..."
+                           value="{{ payment_verify_settings.referencias_api_key }}">
+                    <p class="form-hint">
+                        Se envía en el header <code>X-API-Key</code>. La clave debe tener los permisos
+                        <b>Verificar pagos</b>, <b>Ver pagos</b> y <b>Gestionar pagos</b>. No pide fecha al cliente.
+                    </p>
+                    <button type="button" class="btn-sm btn-outline" onclick="probarReferencias()">Probar conexión con Referencias</button>
+                    <p id="referenciasStatus" class="form-hint" style="margin-top:6px"></p>
                 </div>
             </div>
                     {{ save_bar('sec-verificacion-pagos') }}
@@ -762,5 +773,27 @@
         }
     });
 })();
+</script>
+<script>
+function probarReferencias() {
+    var out = document.getElementById('referenciasStatus');
+    if (out) out.textContent = 'Probando conexión…';
+    fetch('{{ url_for("admin_bp.referencias_estado") }}', { credentials: 'same-origin' })
+        .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+        .then(function (res) {
+            var d = res.data || {};
+            if (!res.ok || !d.ok) {
+                if (out) out.textContent = d.error || 'No se pudo conectar con Referencias.';
+                return;
+            }
+            var cuentas = (d.accounts || []).map(function (c) { return (c.alias || 'Cuenta') + ' ····' + (c.ultimos_digitos || ''); }).join(', ');
+            var hoy = d.summary || {};
+            if (out) out.textContent = 'Conexión correcta. Pagos hoy: ' + (hoy.pagos_hoy == null ? '—' : hoy.pagos_hoy) +
+                ' · Disponibles: ' + (hoy.disponibles_hoy == null ? '—' : hoy.disponibles_hoy) +
+                (cuentas ? ' · Cuentas: ' + cuentas : '') +
+                (d.can_verify === false ? ' · La clave NO tiene permiso para verificar pagos.' : '');
+        })
+        .catch(function () { if (out) out.textContent = 'No se pudo conectar con Referencias.'; });
+}
 </script>
 {% endblock %}

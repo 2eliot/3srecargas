@@ -615,6 +615,9 @@ class PaymentMethod(db.Model):
     pabilo_requires_phone_dni = db.Column(db.Boolean, default=False)
     # El pago se verifica con la API de Binance Pay (por la referencia del comprobante), no con Pabilo. Ver utils/binance_reference.py.
     binance_verify = db.Column(db.Boolean, default=False)
+    # El pago se verifica con el servicio Referencias de Bancamiga (utils/bancamiga_referencias.py),
+    # resolviendo referencias repetidas por el ID interno del pago.
+    bancamiga_verify = db.Column(db.Boolean, default=False)
     tutorial_video = db.Column(db.String(255))
 
     def to_dict(self):
@@ -635,6 +638,7 @@ class PaymentMethod(db.Model):
             'pabilo_user_bank_id': self.pabilo_user_bank_id,
             'pabilo_requires_phone_dni': self.pabilo_requires_phone_dni,
             'binance_verify': bool(self.binance_verify),
+            'bancamiga_verify': bool(self.bancamiga_verify),
             'tutorial_video': self.tutorial_video,
         }
 

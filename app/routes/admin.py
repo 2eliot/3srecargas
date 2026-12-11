@@ -109,6 +109,13 @@ from ..utils.central_one import (
     CentralOneError, CentralOneUnknown, attach_delivered_codes, fetch_balance as fetch_central_one_balance,
     get_centralone_env, probe_codes_permission, sync_catalog as sync_central_one_catalog,
 )
+from ..utils.referencias_pagos import (
+    assign_payment_to_order, assignment_kind as referencias_assignment_kind,
+    bank_label as referencias_bank_label, expected_bs as referencias_expected_bs,
+    is_referencias_method, list_payments as list_referencias_payments,
+    payment_uses_for_order, payment_view as referencias_payment_view,
+    referencias_status,
+)
 from ..models import PushSubscription, PACKAGE_SECTION_LABELS
 from ..utils.package_sections import create_section, section_labels, valid_section_key
 from ..utils.package_costs import auto_cost_game_ids, refresh_package_costs, sold_order_cost
@@ -138,6 +145,7 @@ from ..utils.payment_flags import order_payment_flags
 from ..utils.payment_verification import (
     apply_underpaid_verification,
     clear_pabilo_verification_state,
+    find_reference_conflict,
     normalize_reference_last5,
     payment_method_uses_payer_identity_verification,
     recompute_order_payment_amount,
@@ -1911,6 +1919,14 @@ def order_detail(order_id):
         and not order.is_paused
     )
 
+    # Bancamiga (Referencias): panel con en qué orden se usó cada pago y el
+    # botón para asignar uno a mano cuando la verificación sola no basta.
+    is_referencias = is_referencias_method(payment_method_config)
+    referencias_label = referencias_bank_label('bancamiga') if is_referencias else ''
+    referencias_mode = referencias_assignment_kind(order) if is_referencias else None
+    referencias_expected = referencias_expected_bs(order) if is_referencias else None
+    order_date_ve = (to_ve(order.created_at) or now_ve()).strftime('%Y-%m-%d')
+
     # Central One ya entregó pero el código nunca llegó a la orden (llave sin el
     # permiso «ver códigos», o una orden de antes de que la tienda los pidiera).
     can_fetch_codes = bool(
@@ -1976,7 +1992,85 @@ def order_detail(order_id):
         current_provider=current_provider,
         backup_blocker=backup_blocker,
         can_approve_backup=can_approve_backup,
+        is_referencias=is_referencias,
+        referencias_label=referencias_label,
+        bancamiga_mode=referencias_mode,
+        bancamiga_expected=referencias_expected,
+        order_date_ve=order_date_ve,
     )
+
+
+# ── Pagos de Bancamiga (Referencias): en qué orden se usó cada pago y asignar uno a mano ──
+
+def _bancamiga_payment_json(view):
+    """Vista de un pago para la página de la orden, con el enlace a la orden de la tienda donde se usó."""
+    uso = view.get('uso')
+    if uso and uso.get('local_id'):
+        uso['url'] = url_for('admin_bp.order_detail', order_id=uso['local_id'])
+    return view
+
+
+@admin_bp.route('/orders/<int:order_id>/bancamiga/uso')
+@login_required
+def order_bancamiga_uso(order_id):
+    """Pagos de Bancamiga que coinciden con las referencias de la orden y dónde se usó cada uno."""
+    order = Order.query.get_or_404(order_id)
+    views, error = payment_uses_for_order(order)
+    others = {}
+    for ref in [order.payment_reference, order.ai_extracted_reference]:
+        if str(ref or '').strip():
+            other = find_reference_conflict(ref, order.payment_method, exclude_order_id=order.id)
+            if other is not None:
+                others[other.id] = {
+                    'order_number': other.order_number, 'status': other.status,
+                    'reference': str(ref).strip(), 'url': url_for('admin_bp.order_detail', order_id=other.id),
+                }
+    return jsonify({
+        'ok': not error, 'error': error, 'modo': referencias_assignment_kind(order),
+        'pagos': [_bancamiga_payment_json(v) for v in views], 'otras_ordenes': list(others.values()),
+    })
+
+
+@admin_bp.route('/orders/<int:order_id>/bancamiga/pagos')
+@login_required
+def order_bancamiga_pagos(order_id):
+    """Busca pagos de Bancamiga para asignar a mano: por el final de la referencia o el monto, y la fecha."""
+    order = Order.query.get_or_404(order_id)
+    q = re.sub(r'[^0-9.,]', '', request.args.get('q', ''))[:30]
+    fecha = (request.args.get('fecha') or '').strip()
+    if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', fecha):
+        fecha = ''
+    if not q and not fecha:
+        fecha = (to_ve(order.created_at) or now_ve()).strftime('%Y-%m-%d')
+    estado = 'disponible' if request.args.get('solo_disponibles') == '1' else ''
+    pagos, error = list_referencias_payments(q=q, fecha=fecha, estado=estado, por_pagina=50, bank='bancamiga')
+    return jsonify({
+        'ok': not error, 'error': error, 'modo': referencias_assignment_kind(order), 'fecha': fecha,
+        'pagos': [_bancamiga_payment_json(referencias_payment_view(p, order)) for p in pagos],
+    })
+
+
+@admin_bp.route('/orders/<int:order_id>/bancamiga/asignar', methods=['POST'])
+@login_required
+def order_bancamiga_asignar(order_id):
+    """Asigna a la orden un pago de Bancamiga elegido por el admin. En Referencias queda USADO por esta orden."""
+    order = Order.query.get_or_404(order_id)
+    data = request.get_json(silent=True) or {}
+    try:
+        pago_id = int(data.get('pago_id') or 0)
+    except (TypeError, ValueError):
+        pago_id = 0
+    if pago_id <= 0:
+        return jsonify({'ok': False, 'message': 'Elige un pago.'}), 400
+    try:
+        result = assign_payment_to_order(order, pago_id, getattr(current_user, 'username', '') or '')
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception('Error asignando el pago %s a la orden %s', pago_id, order.id)
+        return jsonify({'ok': False, 'message': 'Ocurrió un error interno al asignar el pago. Revisa el log del servidor.'}), 500
+    if result.get('ok'):
+        flash(f"Pago asignado. {result['message']}", 'success')
+    return jsonify(result), (200 if result.get('ok') else 400)
 
 
 @admin_bp.route('/orders/<int:order_id>/delivery-proof', methods=['POST'])
@@ -4036,6 +4130,14 @@ def discount_code_edit(discount_id):
 
 # ─── Payment Methods ─────────────────────────────────────────────────────────
 
+@admin_bp.route('/referencias/estado')
+@login_required
+def referencias_estado():
+    """Prueba la clave de Referencias (Bancamiga): permiso de verificar y resumen de pagos."""
+    payload, status = referencias_status('bancamiga')
+    return jsonify(payload), status
+
+
 @admin_bp.route('/payment-methods')
 @login_required
 def payment_methods():
@@ -4058,6 +4160,7 @@ def payment_method_add():
     pabilo_user_bank_id = request.form.get('pabilo_user_bank_id', '').strip() or None
     pabilo_requires_phone_dni = bool(request.form.get('pabilo_requires_phone_dni'))
     binance_verify = bool(request.form.get('binance_verify'))
+    bancamiga_verify = bool(request.form.get('bancamiga_verify'))
     show_contact_email = bool(request.form.get('show_contact_email'))
     show_pay_id = bool(request.form.get('show_pay_id'))
     show_contact_phone = bool(request.form.get('show_contact_phone'))
@@ -4088,6 +4191,7 @@ def payment_method_add():
         pabilo_user_bank_id=pabilo_user_bank_id,
         pabilo_requires_phone_dni=pabilo_requires_phone_dni,
         binance_verify=binance_verify,
+        bancamiga_verify=bancamiga_verify,
         show_contact_email=show_contact_email,
         show_pay_id=show_pay_id,
         show_contact_phone=show_contact_phone,
@@ -4117,6 +4221,7 @@ def payment_method_edit(method_id):
     method.pabilo_user_bank_id = request.form.get('pabilo_user_bank_id', '').strip() or None
     method.pabilo_requires_phone_dni = bool(request.form.get('pabilo_requires_phone_dni'))
     method.binance_verify = bool(request.form.get('binance_verify'))
+    method.bancamiga_verify = bool(request.form.get('bancamiga_verify'))
     method.show_contact_email = bool(request.form.get('show_contact_email'))
     method.show_pay_id = bool(request.form.get('show_pay_id'))
     method.show_contact_phone = bool(request.form.get('show_contact_phone'))
@@ -4407,8 +4512,9 @@ def settings():
         'admin_notify_email': 'Correo para alertas de nuevas órdenes',
     }
     payment_verify_keys = {
-        'auto_verify_payments': 'Habilita la verificación automática de pagos con Pabilo',
+        'auto_verify_payments': 'Habilita la verificación automática de pagos bancarios',
         'pabilo_api_key': 'API key privada de Pabilo para validar pagos',
+        'referencias_api_key': 'API key de Referencias (Bancamiga) para validar pagos',
     }
     binance_auto_keys = {
         'binance_auto_enabled': 'Activa verificación automática de Binance Pay',
@@ -4496,6 +4602,7 @@ def settings():
         payment_verify_payload = {
             'auto_verify_payments': 'true' if request.form.get('auto_verify_payments') else 'false',
             'pabilo_api_key': (request.form.get('pabilo_api_key', '') or '').strip(),
+            'referencias_api_key': (request.form.get('referencias_api_key', '') or '').strip(),
         }
         binance_auto_payload = {
             'binance_auto_enabled': '1' if request.form.get('binance_auto_enabled') else '0',
