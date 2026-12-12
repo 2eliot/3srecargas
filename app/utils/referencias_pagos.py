@@ -126,6 +126,23 @@ def _digits(value):
     return ''.join(ch for ch in str(value or '') if ch.isdigit())
 
 
+def _reference_query_keys(digits):
+    """Finales de referencia para buscar en la lista del banco.
+
+    El banco puede guardar la referencia con o sin ceros a la izquierda
+    (53504 vs 000000053504). Se prueban los últimos 6, los últimos 5 y la
+    versión sin ceros, sin repetir.
+    """
+    clean = str(digits or '').strip()
+    stripped = clean.lstrip('0')
+    keys = []
+    for key in (clean[-6:], clean[-5:], stripped[-6:], stripped[-5:]):
+        key = str(key or '').strip()
+        if key and key not in keys:
+            keys.append(key)
+    return keys
+
+
 def _same_amount(value, amount):
     try:
         return Decimal(str(value)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP) == amount
@@ -215,9 +232,17 @@ def _claim_if_covers(order, digits, amount, bank, order_day):
     from .payment_verification import PABILO_MIN_ACCEPTANCE_RATIO, _covers_order, find_order_using_payment_id
     from .timezone import now_ve, to_ve
     info = BANKS[bank]
-    pagos, error = list_payments(q=digits[-6:], por_pagina=20, bank=bank)
-    if error:
-        return None
+    pagos = []
+    seen_ids = set()
+    for query in _reference_query_keys(digits):
+        rows, error = list_payments(q=query, por_pagina=20, bank=bank)
+        if error:
+            return None
+        for pago in rows:
+            pid = pago.get('id')
+            if pid is not None and pid not in seen_ids:
+                seen_ids.add(pid)
+                pagos.append(pago)
     days = {
         order_day.isoformat(),
         (order_day - timedelta(days=1)).isoformat(),
@@ -469,15 +494,12 @@ def verify_remainder_by_referencias(order, reference):
         (order_day + timedelta(days=1)).isoformat(),
         (to_ve(datetime.utcnow()) or now_ve()).date().isoformat(),
     }
-    keys = []
-    for key in (digits, digits[-6:]):
-        if key and key not in keys:
-            keys.append(key)
+    keys = _reference_query_keys(digits)
 
     candidates = []
     seen = set()
     for key in keys:
-        pagos, error = list_payments(q=key[-6:], por_pagina=20, bank=bank)
+        pagos, error = list_payments(q=key, por_pagina=20, bank=bank)
         if error:
             return {'ok': False, 'verified': False, 'message': error}
         for pago in pagos:
