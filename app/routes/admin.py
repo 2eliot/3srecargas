@@ -2206,6 +2206,27 @@ def order_update_player_id(order_id):
             flash(f'{order.game.player_label} actualizado correctamente.', 'success')
 
         if should_reprocess:
+            # Si la orden quedó bloqueada por un mapeo viejo (el paquete ya no
+            # existía en Revendedores), cambiar solo el mapeo no borraba el
+            # intento guardado y el botón seguía reprocesando el paquete viejo.
+            # Al reprocesar a mano se limpia ese bloqueo de mapeo.
+            try:
+                automation = json.loads(order.automation_response or '{}')
+            except Exception:
+                automation = {}
+            blocked_cause = str((automation or {}).get('blocked_cause') or '').strip().lower()
+            if not blocked_cause:
+                for step in (automation or {}).get('steps') or []:
+                    if str(step.get('blocked_cause') or '').strip().lower() == 'mapping':
+                        blocked_cause = 'mapping'
+                        break
+            if blocked_cause == 'mapping':
+                order.automation_response = None
+                note = '[Admin] Se limpió el bloqueo de mapeo y se reprocesó la orden con el mapeo actual.'
+                if note not in (order.notes or ''):
+                    order.notes = ((order.notes or '') + '\n' + note).strip()
+                order.updated_at = datetime.utcnow()
+                db.session.commit()
             result = approve_order(order)
             flash(result['message'], result['category'])
 

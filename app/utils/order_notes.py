@@ -17,8 +17,12 @@ def stamp_note(note, now=None):
 
 
 def append_order_note(order, note, now=None):
-    """Agrega una nota a la orden con la hora de Venezuela."""
-    text = stamp_note(note, now)
+    """Agrega una nota a la orden. La hora la pone el evento `Order.notes`.
+
+    No se sella aquí para no duplicar el `[dd/mm/aaaa hh:mm:ss]` que agrega
+    `_stamp_order_notes` en `app/models.py`.
+    """
+    text = str(note or '').strip()
     if not text:
         return
     existing = (order.notes or '').strip()
