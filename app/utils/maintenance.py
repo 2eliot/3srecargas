@@ -62,10 +62,16 @@ def schedule_status(now=None):
     expired = bool(configured and current >= end)
     end_ts = None
     minutes_left = None
+    seconds_left = None
+    countdown_text = ''
     if end:
         end_ts = int(end.replace(tzinfo=VENEZUELA_TIMEZONE).timestamp() * 1000)
         if active:
-            minutes_left = max(0, int(ceil((end - current).total_seconds() / 60)))
+            seconds_left = max(0, int((end - current).total_seconds()))
+            minutes_left = max(0, int(ceil(seconds_left / 60)))
+            hours, remainder = divmod(seconds_left, 3600)
+            minutes, seconds = divmod(remainder, 60)
+            countdown_text = f'{hours:02d}:{minutes:02d}:{seconds:02d}'
     return {
         'configured': configured,
         'active': active,
@@ -77,6 +83,8 @@ def schedule_status(now=None):
         'end': end,
         'end_ts': end_ts,
         'minutes_left': minutes_left,
+        'seconds_left': seconds_left,
+        'countdown_text': countdown_text,
         'start_text': start.strftime('%d/%m/%Y %H:%M') if start else '',
         'end_text': end.strftime('%d/%m/%Y %H:%M') if end else '',
         'label': (

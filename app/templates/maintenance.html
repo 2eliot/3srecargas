@@ -60,29 +60,60 @@
         .brand span { color: var(--nx-red); }
         .countdown {
             margin: 20px auto 0;
-            padding: 16px 22px;
+            padding: 16px 14px;
             border-radius: 18px;
             background: rgba(255, 0, 0, .08);
             border: 1px solid rgba(255, 0, 0, .38);
             box-shadow: 0 0 26px rgba(255, 0, 0, .16), inset 0 0 18px rgba(255, 0, 0, .06);
         }
-        .countdown-number {
-            font-size: 68px;
+        .countdown-caption {
+            font-size: 11px;
+            font-weight: 800;
+            letter-spacing: .14em;
+            text-transform: uppercase;
+            color: #fca5a5;
+            margin-bottom: 10px;
+        }
+        .countdown-clock {
+            display: flex;
+            align-items: flex-start;
+            justify-content: center;
+            gap: 6px;
+        }
+        .countdown-part {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            min-width: 62px;
+        }
+        .countdown-part span {
+            font-size: 52px;
             font-weight: 900;
             line-height: 1;
             color: #fff;
+            font-variant-numeric: tabular-nums;
             text-shadow: 0 0 12px rgba(255, 0, 0, .85), 0 0 30px rgba(255, 0, 0, .45);
         }
-        .countdown-label {
+        .countdown-part small {
             margin-top: 7px;
-            font-size: 13px;
+            font-size: 10px;
             font-weight: 800;
             letter-spacing: .12em;
             text-transform: uppercase;
             color: #fca5a5;
         }
+        .countdown-sep {
+            font-size: 40px;
+            font-weight: 900;
+            line-height: 1;
+            color: rgba(255, 255, 255, .55);
+            padding-top: 3px;
+        }
         @media (max-width: 420px) {
-            .countdown-number { font-size: 56px; }
+            .countdown { padding: 14px 10px; }
+            .countdown-part { min-width: 48px; }
+            .countdown-part span { font-size: 40px; }
+            .countdown-sep { font-size: 32px; }
         }
     </style>
 </head>
@@ -92,9 +123,25 @@
         <h1>Estamos mejorando la tienda</h1>
         <p>Volvemos en unos minutos. Gracias por tu paciencia — ya casi terminamos.</p>
         {% if maintenance_end_ts %}
+        {% set countdown_parts = (maintenance_countdown or '00:00:00').split(':') %}
         <div class="countdown" role="status" aria-live="polite">
-            <div class="countdown-number" id="maintCountdown">{{ maintenance_minutes if maintenance_minutes is not none else 1 }}</div>
-            <div class="countdown-label" id="maintCountdownLabel">minutos restantes</div>
+            <div class="countdown-caption" id="maintCountdownCaption">Tiempo restante</div>
+            <div class="countdown-clock">
+                <div class="countdown-part">
+                    <span id="maintHours">{{ countdown_parts[0] }}</span>
+                    <small>Horas</small>
+                </div>
+                <span class="countdown-sep">:</span>
+                <div class="countdown-part">
+                    <span id="maintMinutes">{{ countdown_parts[1] }}</span>
+                    <small>Minutos</small>
+                </div>
+                <span class="countdown-sep">:</span>
+                <div class="countdown-part">
+                    <span id="maintSeconds">{{ countdown_parts[2] }}</span>
+                    <small>Segundos</small>
+                </div>
+            </div>
         </div>
         {% endif %}
         {% if maintenance_until %}
@@ -106,21 +153,32 @@
     <script>
     (function () {
         var endTs = {{ maintenance_end_ts|int }};
-        var number = document.getElementById('maintCountdown');
-        var label = document.getElementById('maintCountdownLabel');
-        if (!number || !label || !endTs) return;
+        var hoursEl = document.getElementById('maintHours');
+        var minutesEl = document.getElementById('maintMinutes');
+        var secondsEl = document.getElementById('maintSeconds');
+        var caption = document.getElementById('maintCountdownCaption');
+        if (!hoursEl || !minutesEl || !secondsEl || !endTs) return;
+        function pad(value) {
+            return value < 10 ? '0' + value : String(value);
+        }
         function update() {
             var left = endTs - Date.now();
             if (left <= 0) {
-                number.textContent = '0';
-                label.textContent = 'Volviendo a la tienda...';
+                hoursEl.textContent = '00';
+                minutesEl.textContent = '00';
+                secondsEl.textContent = '00';
+                if (caption) caption.textContent = 'Volviendo a la tienda...';
                 setTimeout(function () { window.location.reload(); }, 2500);
                 return;
             }
-            var mins = Math.ceil(left / 60000);
-            number.textContent = String(mins);
-            label.textContent = mins === 1 ? 'minuto restante' : 'minutos restantes';
-            setTimeout(update, Math.min(15000, Math.max(1000, left)));
+            var total = Math.floor(left / 1000);
+            var hours = Math.floor(total / 3600);
+            var minutes = Math.floor((total % 3600) / 60);
+            var seconds = total % 60;
+            hoursEl.textContent = pad(hours);
+            minutesEl.textContent = pad(minutes);
+            secondsEl.textContent = pad(seconds);
+            setTimeout(update, 1000 - (left % 1000));
         }
         update();
     })();

@@ -324,6 +324,8 @@ def create_app(config_class=Config):
                 maintenance_until=(schedule.get('end_text') or '') if active_schedule else '',
                 maintenance_end_ts=schedule.get('end_ts') if active_schedule else None,
                 maintenance_minutes=schedule.get('minutes_left') if active_schedule else None,
+                maintenance_seconds=schedule.get('seconds_left') if active_schedule else None,
+                maintenance_countdown=schedule.get('countdown_text') if active_schedule else '',
             ), 503
         return None
 
