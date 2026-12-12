@@ -213,6 +213,7 @@ def _claim_if_covers(order, digits, amount, bank, order_day):
     a mano». Solo si hay un único pago con esa referencia, del día de la orden o del anterior. Devuelve el resultado (verificado,
     o el aviso con cuánto falta), o None si no se pudo saber más (queda el aviso de siempre)."""
     from .payment_verification import PABILO_MIN_ACCEPTANCE_RATIO, _covers_order, find_order_using_payment_id
+    from .timezone import now_ve, to_ve
     info = BANKS[bank]
     pagos, error = list_payments(q=digits[-6:], por_pagina=20, bank=bank)
     if error:
@@ -221,6 +222,7 @@ def _claim_if_covers(order, digits, amount, bank, order_day):
         order_day.isoformat(),
         (order_day - timedelta(days=1)).isoformat(),
         (order_day + timedelta(days=1)).isoformat(),
+        (to_ve(datetime.utcnow()) or now_ve()).date().isoformat(),
     }
     matches = [p for p in pagos if p.get('id') is not None and str(p.get('fecha') or '')[:10] in days
                and _digits(p.get('referencia')).lstrip('0').endswith(digits.lstrip('0'))]
@@ -313,34 +315,22 @@ def verify_order_by_referencias(order):
 
     headers = {'X-API-Key': api_key, 'Content-Type': 'application/json'}
     order_day = (to_ve(order.created_at) or now_ve()).date()
-    # Para referencias de 5 dígitos Referencias exige una fecha. No se le
-    # pregunta al cliente: se prueban los días alrededor de la orden (por si
-    # pagó justo antes o después de medianoche) y el día de hoy.
-    short_days = []
-    for day in (order_day, order_day - timedelta(days=1), order_day + timedelta(days=1),
-                (to_ve(datetime.utcnow()) or now_ve()).date()):
-        if day not in short_days:
-            short_days.append(day)
+    # NO se envía fecha: el cliente no la escribe y /verificar-pago la exige
+    # para las referencias de 5 cifras. Esas se buscan en la lista del banco
+    # por la referencia (los últimos 6) y se toman si hay un único pago
+    # disponible que cubra la orden. Con 6+ cifras /verificar-pago funciona
+    # sin fecha. Así todo se verifica solo por la referencia.
     last_soft = None
     used_result = None      # "ya usado": manda sobre los demás avisos (salvo que otra referencia del comprobante sí sea válida)
     manual_result = None    # el primer aviso para revisar a mano (monto distinto, revisión, anterior al corte...)
-    attempts = [
-        (candidate, day)
-        for candidate in candidates
-        # Para 5 cifras útiles (aunque tenga ceros a la izquierda) Referencias
-        # pide la fecha: se prueban los días alrededor de la orden y hoy. Para
-        # 6+ cifras útiles no hace falta fecha.
-        for day in ((None,) if len(candidate['digits'].lstrip('0')) >= 6 else short_days)
-    ]
-    skip = set()    # referencias que ya dieron una respuesta definitiva (no se prueba con otra fecha)
+    skip = set()    # referencias que ya dieron una respuesta definitiva
     claim_checked = set()   # finales de 6 ya buscados en la lista durante este intento
-    for candidate, day in attempts:
+    for candidate in candidates:
         if candidate['digits'] in skip:
             continue
-        # Con menos de 5 cifras útiles (aunque tenga 5+ caracteres por los
-        # ceros de la izquierda), /verificar-pago la rechaza por corta. La
-        # lista del banco sí la encuentra por el final de 6: se busca directo.
-        if len(candidate['digits'].lstrip('0')) < REFERENCE_MIN_DIGITS:
+        # Con 5 cifras útiles o menos, /verificar-pago pide fecha. Como no se
+        # manda fecha, se busca directo en la lista por la referencia.
+        if len(candidate['digits'].lstrip('0')) < 6:
             claim_key = candidate['digits'][-6:]
             if claim_key not in claim_checked:
                 claim_checked.add(claim_key)
@@ -357,8 +347,6 @@ def verify_order_by_referencias(order):
             last_soft = _result(f'El pago todavía no aparece en {info["label"]} (Referencias). Se vuelve a intentar solo.', bank)
             continue
         body = {'referencia': candidate['digits'], 'monto': f'{amount:.2f}', 'orden_id': str(order.order_number)}
-        if day is not None:
-            body['fecha'] = day.isoformat()
         try:
             resp = requests.post(f'{base_url}{VERIFY_PATH}', json=body, headers=headers, timeout=TIMEOUT)
         except requests.RequestException:
@@ -373,7 +361,7 @@ def verify_order_by_referencias(order):
         code = str(data.get('codigo') or '').strip().lower()
         pago = data.get('pago') if isinstance(data.get('pago'), dict) else {}
         safe = {'codigo': code, 'mensaje': str(data.get('mensaje') or '')[:300], 'pago': pago, 'http': resp.status_code,
-                'referencia': candidate['digits'], 'fecha': body.get('fecha')}
+                'referencia': candidate['digits']}
 
         if resp.status_code in (401, 403):
             return _result(_http_message(resp.status_code, bank), bank, ok=False, response=safe)
@@ -412,7 +400,7 @@ def verify_order_by_referencias(order):
                                       used_by=where, response={**safe, 'uso': uso})
             continue   # se prueba la otra referencia (la del comprobante), si hay
 
-        if code == 'monto_no_coincide':
+        if code in ('monto_no_coincide', 'falta_fecha', 'ref_corta'):
             claimed = _claim_if_covers(order, candidate['digits'], amount, bank, order_day)
             if claimed is not None and claimed.get('verified'):
                 return {**claimed, 'resolved_reference_source': candidate['source']}
