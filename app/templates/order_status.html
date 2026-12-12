@@ -875,6 +875,27 @@
         font-size: 17px;
     }
 }
+.nx-order-datetime {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px 16px;
+    margin: 2px 0 14px;
+    font-size: 12px;
+    font-weight: 700;
+    color: rgba(255, 255, 255, .68);
+}
+.nx-order-datetime span {
+    white-space: nowrap;
+}
+.nx-order-datetime b {
+    color: #fff;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+}
+@media (max-width: 420px) {
+    .nx-order-datetime { font-size: 11px; gap: 4px 10px; }
+}
 </style>
 {% endblock %}
 
@@ -914,6 +935,16 @@
             {% elif st == 'refunded' %}TE DEVOLVIMOS TU DINERO 💸
             {% else %}¡Tu pedido se está procesando!{% endif %}
         </h2>
+
+        <div class="nx-order-datetime" aria-label="Fechas de la orden">
+            <span>📅 Creada: <b>{{ order.created_at|datetime_ve('%d/%m/%Y %H:%M:%S') }}</b></span>
+            {% if order.payment_verified_at %}
+            <span>💳 Pago: <b>{{ order.payment_verified_at|datetime_ve('%d/%m/%Y %H:%M:%S') }}</b></span>
+            {% endif %}
+            {% if st in ['completed', 'approved'] and order.updated_at %}
+            <span>✅ Actualizada: <b>{{ order.updated_at|datetime_ve('%d/%m/%Y %H:%M:%S') }}</b></span>
+            {% endif %}
+        </div>
 
         {% if st == 'rejected' %}
         <div class="nx-reject-note">
