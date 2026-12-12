@@ -262,8 +262,10 @@ def auto_verify_and_process_order(order, force=False, customer_request=False):
         # proveedor sin saldo). No se vuelve a preguntar a Pabilo: antes se
         # re-verificaba el primer pago, y en un pago incompleto eso borraba
         # lo ya sumado del pago restante y le volvía a pedir dinero al
-        # cliente. Solo se reintenta la entrega, como mucho cada 5 minutos
-        # (también cuando lo pide la página del cliente).
+        # cliente. Solo se reintenta la entrega, como mucho cada 5 minutos.
+        # La página del cliente SÍ sigue consultando (sin volver a mandar nada
+        # al proveedor) para mostrar la entrega en cuanto el webhook o el
+        # scheduler la confirmen; antes se quedaba congelada en "procesando".
         if (not force or customer_request) and order.payment_last_verification_at:
             elapsed = (datetime.utcnow() - order.payment_last_verification_at).total_seconds()
             if elapsed < DELIVERY_RETRY_SECONDS:
@@ -272,7 +274,11 @@ def auto_verify_and_process_order(order, force=False, customer_request=False):
                     'verified': True,
                     'payment_verified': True,
                     'message': 'Pago confirmado. La recarga se está procesando.',
-                    'stop_polling': True,
+                    'stop_polling': False if customer_request else True,
+                    'next_retry_in_seconds': (
+                        CUSTOMER_VERIFY_MIN_INTERVAL_SECONDS if customer_request
+                        else int(DELIVERY_RETRY_SECONDS - elapsed) + 1
+                    ),
                 }
         order.payment_last_verification_at = datetime.utcnow()
         db.session.commit()
@@ -280,7 +286,12 @@ def auto_verify_and_process_order(order, force=False, customer_request=False):
         approval['checked'] = True
         approval['verified'] = True
         approval['payment_verified'] = True
-        approval['stop_polling'] = True
+        # Si el proveedor sigue procesando, la página sigue consultando para
+        # mostrar el cambio; si ya terminó (o requiere al admin), se detiene.
+        still_processing = bool(customer_request and approval.get('pending_verification'))
+        approval['stop_polling'] = not still_processing
+        if still_processing:
+            approval['next_retry_in_seconds'] = CUSTOMER_VERIFY_MIN_INTERVAL_SECONDS
         return approval
 
     attempts = int(order.payment_verification_attempts or 0)
