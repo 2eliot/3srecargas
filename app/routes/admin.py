@@ -1037,6 +1037,18 @@ def maintenance_schedule_clear():
     return redirect(url_for('admin_bp.dashboard', maintenance='1'))
 
 
+@admin_bp.route('/maintenance/schedule-time', methods=['POST'])
+@login_required
+def maintenance_schedule_time():
+    """Programa una ventana solo por hora (de HH:MM a HH:MM), hora Venezuela."""
+    from ..utils.maintenance import save_time_window
+    start_time = (request.form.get('start_time') or '').strip()[:5]
+    end_time = (request.form.get('end_time') or '').strip()[:5]
+    ok, message = save_time_window(start_time, end_time)
+    flash(message, 'success' if ok else 'danger')
+    return redirect(url_for('admin_bp.dashboard', maintenance='1'))
+
+
 # ─── Dashboard ───────────────────────────────────────────────────────────────
 
 @admin_bp.route('/')

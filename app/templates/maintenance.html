@@ -58,6 +58,32 @@
             color: rgba(255, 255, 255, .35);
         }
         .brand span { color: var(--nx-red); }
+        .countdown {
+            margin: 20px auto 0;
+            padding: 16px 22px;
+            border-radius: 18px;
+            background: rgba(255, 0, 0, .08);
+            border: 1px solid rgba(255, 0, 0, .38);
+            box-shadow: 0 0 26px rgba(255, 0, 0, .16), inset 0 0 18px rgba(255, 0, 0, .06);
+        }
+        .countdown-number {
+            font-size: 68px;
+            font-weight: 900;
+            line-height: 1;
+            color: #fff;
+            text-shadow: 0 0 12px rgba(255, 0, 0, .85), 0 0 30px rgba(255, 0, 0, .45);
+        }
+        .countdown-label {
+            margin-top: 7px;
+            font-size: 13px;
+            font-weight: 800;
+            letter-spacing: .12em;
+            text-transform: uppercase;
+            color: #fca5a5;
+        }
+        @media (max-width: 420px) {
+            .countdown-number { font-size: 56px; }
+        }
     </style>
 </head>
 <body>
@@ -65,10 +91,40 @@
         <div class="icon">🛠️</div>
         <h1>Estamos mejorando la tienda</h1>
         <p>Volvemos en unos minutos. Gracias por tu paciencia — ya casi terminamos.</p>
+        {% if maintenance_end_ts %}
+        <div class="countdown" role="status" aria-live="polite">
+            <div class="countdown-number" id="maintCountdown">{{ maintenance_minutes if maintenance_minutes is not none else 1 }}</div>
+            <div class="countdown-label" id="maintCountdownLabel">minutos restantes</div>
+        </div>
+        {% endif %}
         {% if maintenance_until %}
         <p style="margin-top:12px;color:#fca5a5;font-weight:700;">Volvemos el {{ maintenance_until }} (hora Venezuela).</p>
         {% endif %}
         <div class="brand">3S<span>Recargas</span></div>
     </div>
+    {% if maintenance_end_ts %}
+    <script>
+    (function () {
+        var endTs = {{ maintenance_end_ts|int }};
+        var number = document.getElementById('maintCountdown');
+        var label = document.getElementById('maintCountdownLabel');
+        if (!number || !label || !endTs) return;
+        function update() {
+            var left = endTs - Date.now();
+            if (left <= 0) {
+                number.textContent = '0';
+                label.textContent = 'Volviendo a la tienda...';
+                setTimeout(function () { window.location.reload(); }, 2500);
+                return;
+            }
+            var mins = Math.ceil(left / 60000);
+            number.textContent = String(mins);
+            label.textContent = mins === 1 ? 'minuto restante' : 'minutos restantes';
+            setTimeout(update, Math.min(15000, Math.max(1000, left)));
+        }
+        update();
+    })();
+    </script>
+    {% endif %}
 </body>
 </html>

@@ -449,6 +449,26 @@
                     <button type="submit" class="btn-sm btn-outline" onclick="return confirm('¿Quitar la programación de mantenimiento?')">Quitar programación</button>
                 </form>
                 {% endif %}
+
+                <div style="margin-top:16px;padding-top:12px;border-top:1px dashed var(--border-color);">
+                    <h4 style="margin:0 0 4px;font-size:14px;">Programar solo por hora (hora Venezuela)</h4>
+                    <p class="form-hint" style="margin:0 0 12px;">
+                        De una hora a otra. Si la hora de inicio ya pasó hoy, empieza mañana; si la hora de fin es menor que la de inicio, termina al día siguiente.
+                    </p>
+                    <form method="POST" action="{{ url_for('admin_bp.maintenance_schedule_time') }}">
+                        <div class="form-grid-2">
+                            <div class="form-group">
+                                <label for="maintStartTime">Empieza a las</label>
+                                <input type="time" id="maintStartTime" name="start_time" required>
+                            </div>
+                            <div class="form-group">
+                                <label for="maintEndTime">Termina a las</label>
+                                <input type="time" id="maintEndTime" name="end_time" required>
+                            </div>
+                        </div>
+                        <button type="submit" class="btn-primary">Programar por hora</button>
+                    </form>
+                </div>
             </div>
         </div>
     </div>

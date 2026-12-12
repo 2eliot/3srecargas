@@ -6,10 +6,11 @@ hora local de Venezuela en formato `YYYY-MM-DDTHH:MM` (el mismo de un input
 `datetime-local`). La tienda queda en mantenimiento cuando el interruptor manual
 está prendido O cuando la hora actual cae dentro de la ventana programada.
 """
-from datetime import datetime
+from datetime import datetime, timedelta
+from math import ceil
 
 from ..models import Setting, db
-from .timezone import now_ve
+from .timezone import VENEZUELA_TIMEZONE, now_ve
 
 MANUAL_KEY = 'maintenance_mode'
 START_KEY = 'maintenance_schedule_start'
@@ -59,6 +60,12 @@ def schedule_status(now=None):
     active = bool(configured and start <= current < end)
     future = bool(configured and current < start)
     expired = bool(configured and current >= end)
+    end_ts = None
+    minutes_left = None
+    if end:
+        end_ts = int(end.replace(tzinfo=VENEZUELA_TIMEZONE).timestamp() * 1000)
+        if active:
+            minutes_left = max(0, int(ceil((end - current).total_seconds() / 60)))
     return {
         'configured': configured,
         'active': active,
@@ -68,6 +75,8 @@ def schedule_status(now=None):
         'end_value': end_text[:16] if end_text else '',
         'start': start,
         'end': end,
+        'end_ts': end_ts,
+        'minutes_left': minutes_left,
         'start_text': start.strftime('%d/%m/%Y %H:%M') if start else '',
         'end_text': end.strftime('%d/%m/%Y %H:%M') if end else '',
         'label': (
@@ -96,6 +105,42 @@ def save_schedule(start_value, end_value):
     _save_setting(END_KEY, end.isoformat(timespec='minutes'), DESCRIPTION_END)
     db.session.commit()
     return True, f'Mantenimiento programado del {start.strftime("%d/%m/%Y %H:%M")} al {end.strftime("%d/%m/%Y %H:%M")} (hora Venezuela).'
+
+
+def next_time_window(start_clock, end_clock, now=None):
+    """Calcula la próxima ventana de 'HH:MM' a 'HH:MM' en hora de Venezuela.
+
+    Si la hora de inicio ya pasó hoy, empieza mañana. Si la hora de fin es
+    menor o igual que la de inicio, termina al día siguiente (cruza medianoche).
+    Devuelve (inicio, fin, error).
+    """
+    current = (now or now_ve()).replace(tzinfo=None)
+    try:
+        start_time = datetime.strptime(str(start_clock or '').strip(), '%H:%M').time()
+        end_time = datetime.strptime(str(end_clock or '').strip(), '%H:%M').time()
+    except (TypeError, ValueError):
+        return None, None, 'Escribe una hora válida (HH:MM).'
+    start = datetime.combine(current.date(), start_time)
+    if start <= current:
+        start += timedelta(days=1)
+    end = datetime.combine(start.date(), end_time)
+    if end <= start:
+        end += timedelta(days=1)
+    return start, end, ''
+
+
+def save_time_window(start_clock, end_clock, now=None):
+    """Guarda una ventana solo por hora. Devuelve (ok, mensaje)."""
+    start, end, error = next_time_window(start_clock, end_clock, now=now)
+    if error:
+        return False, error
+    ok, message = save_schedule(
+        start.strftime('%Y-%m-%dT%H:%M'),
+        end.strftime('%Y-%m-%dT%H:%M'),
+    )
+    if not ok:
+        return False, message
+    return True, message + ' Se programó por hora.'
 
 
 def clear_schedule():

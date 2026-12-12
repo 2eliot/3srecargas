@@ -317,10 +317,13 @@ def create_app(config_class=Config):
         setting = Setting.query.filter_by(key='maintenance_mode').first()
         manual_on = bool(setting and setting.value == 'true')
         schedule = schedule_status()
-        if manual_on or schedule.get('active'):
+        active_schedule = bool(schedule.get('active'))
+        if manual_on or active_schedule:
             return render_template(
                 'maintenance.html',
-                maintenance_until=(schedule.get('end_text') or '') if schedule.get('active') else '',
+                maintenance_until=(schedule.get('end_text') or '') if active_schedule else '',
+                maintenance_end_ts=schedule.get('end_ts') if active_schedule else None,
+                maintenance_minutes=schedule.get('minutes_left') if active_schedule else None,
             ), 503
         return None
 
