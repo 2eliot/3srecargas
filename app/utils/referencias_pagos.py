@@ -327,7 +327,10 @@ def verify_order_by_referencias(order):
     attempts = [
         (candidate, day)
         for candidate in candidates
-        for day in ((None,) if len(candidate['digits']) >= 6 else short_days)
+        # Para 5 cifras útiles (aunque tenga ceros a la izquierda) Referencias
+        # pide la fecha: se prueban los días alrededor de la orden y hoy. Para
+        # 6+ cifras útiles no hace falta fecha.
+        for day in ((None,) if len(candidate['digits'].lstrip('0')) >= 6 else short_days)
     ]
     skip = set()    # referencias que ya dieron una respuesta definitiva (no se prueba con otra fecha)
     claim_checked = set()   # finales de 6 ya buscados en la lista durante este intento
