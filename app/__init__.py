@@ -250,6 +250,16 @@ def create_app(config_class=Config):
     def datetime_ve_filter(value, fmt='%d/%m/%Y %H:%M'):
         return format_ve(value, fmt)
 
+    @app.template_filter('bs_money')
+    def bs_money_filter(value):
+        """Monto en bolívares con formato venezolano: 84580 -> 84.580,00."""
+        try:
+            amount = float(value)
+        except (TypeError, ValueError):
+            return value
+        text = f'{amount:,.2f}'
+        return text.replace(',', 'X').replace('.', ',').replace('X', '.')
+
     @app.template_filter('jsattr')
     def jsattr_filter(value):
         """Texto -> literal de JavaScript ("...") seguro DENTRO de un onclick="..." / onsubmit="...".

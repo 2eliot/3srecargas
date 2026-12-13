@@ -101,6 +101,20 @@
             <span class="detail-label">Monto</span>
             <span class="detail-value">${{ "%.2f"|format(order.amount) }}</span>
         </div>
+        {% if order.payment_currency and order.payment_currency|lower == 'bs' and order.payment_amount %}
+        {% set bs_total = order.payment_amount|float %}
+        {% set bs_paid = order.paid_amount_bs|float if order.paid_amount_bs else 0 %}
+        {% set bs_missing = bs_total - bs_paid %}
+        <div class="detail-row">
+            <span class="detail-label">Monto en Bs</span>
+            <span class="detail-value" style="color:#4ade80;font-weight:700;">
+                Bs {{ order.payment_amount|bs_money }}
+                {% if order.awaiting_payment_completion and bs_missing > 0 %}
+                <small style="color:#fbbf24;font-weight:600;">· falta Bs {{ bs_missing|bs_money }}</small>
+                {% endif %}
+            </span>
+        </div>
+        {% endif %}
         <div class="detail-row">
             <span class="detail-label">Fecha</span>
             <span class="detail-value">{{ order.created_at|datetime_ve('%d/%m/%Y %H:%M:%S') }}</span>
