@@ -307,7 +307,7 @@ def _claim_if_covers(order, digits, amount, bank, order_day):
 
 def verify_order_by_referencias(order):
     """Pregunta a Referencias por el pago de esta orden. Devuelve el mismo tipo de resultado que `verify_order_payment` (Pabilo)."""
-    from .payment_verification import get_order_reference_candidates
+    from .payment_verification import _covers_order, get_order_reference_candidates
     from .timezone import now_ve, to_ve
 
     bank = order_bank(order) or DEFAULT_BANK
@@ -361,7 +361,7 @@ def verify_order_by_referencias(order):
                 claim_checked.add(claim_key)
                 claimed = _claim_if_covers(order, candidate['digits'], amount, bank, order_day)
                 if claimed is not None:
-                    if claimed.get('verified'):
+                    if claimed.get('verified') or claimed.get('underpaid'):
                         return {**claimed, 'resolved_reference_source': candidate['source']}
                     skip.add(candidate['digits'])
                     manual_result = manual_result or {
@@ -396,17 +396,42 @@ def verify_order_by_referencias(order):
 
         if data.get('ok') and code in ('aprobado', 'ya_aprobado'):
             pago_id = str(pago.get('id') or '').strip()
+            raw_reported = pago.get('monto')
             try:
-                reported = Decimal(str(pago.get('monto'))).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+                reported = Decimal(str(raw_reported)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
             except (InvalidOperation, TypeError, ValueError):
-                reported = amount
+                reported = None
             bank_reference = str(pago.get('referencia') or '').strip() or candidate['reference']
             source_message = ' Se usó la referencia extraída del comprobante.' if candidate['source'] == 'ai' else ''
+            verification_id = f'{bank}:{pago_id}' if pago_id else f'{bank}:orden:{order.order_number}'
+            # "ya_aprobado" solo dice que la orden ya tenía un pago aprobado,
+            # NO que ese pago cubra el total. Sin el monto no se puede aprobar.
+            if reported is None:
+                if code == 'ya_aprobado':
+                    return _result(
+                        f'Referencias dice que la orden ya tiene un pago aprobado, pero no informó el monto. '
+                        'Un operador lo revisa a mano.', bank, ok=False, response=safe,
+                    )
+                reported = amount
+            covered, missing = _covers_order(order, reported)
+            if not covered:
+                missing = (missing if missing is not None else (amount - reported)).quantize(
+                    Decimal('0.01'), rounding=ROUND_HALF_UP
+                )
+                detail = (f'El pago {info["de"]} existe por Bs {reported} y la orden pide Bs {amount} '
+                          f'(faltan Bs {missing}). La orden queda esperando el pago restante.')
+                return _result(
+                    detail, bank, ok=True, verified=False, underpaid=True,
+                    verification_id=verification_id, is_new=code == 'aprobado',
+                    expected_amount=str(amount), minimum_amount=str(amount), reported_amount=str(reported),
+                    missing_amount=str(missing), resolved_reference=bank_reference,
+                    resolved_reference_source=candidate['source'], response=safe,
+                )
             return _result(
                 f'Pago verificado correctamente en {info["label"]} (Referencias). Monto: Bs {reported}.{source_message}'.strip(),
                 bank,
                 verified=True,
-                verification_id=f'{bank}:{pago_id}' if pago_id else f'{bank}:orden:{order.order_number}',
+                verification_id=verification_id,
                 is_new=code == 'aprobado',
                 expected_amount=str(amount), minimum_amount=str(amount), reported_amount=str(reported),
                 resolved_reference=bank_reference, resolved_reference_source=candidate['source'],
@@ -427,7 +452,7 @@ def verify_order_by_referencias(order):
 
         if code in ('monto_no_coincide', 'falta_fecha', 'ref_corta'):
             claimed = _claim_if_covers(order, candidate['digits'], amount, bank, order_day)
-            if claimed is not None and claimed.get('verified'):
+            if claimed is not None and (claimed.get('verified') or claimed.get('underpaid')):
                 return {**claimed, 'resolved_reference_source': candidate['source']}
             if claimed is not None:
                 skip.add(candidate['digits'])
@@ -447,7 +472,7 @@ def verify_order_by_referencias(order):
                     claim_checked.add(claim_key)
                     claimed = _claim_if_covers(order, candidate['digits'], amount, bank, order_day)
                     if claimed is not None:
-                        if claimed.get('verified'):
+                        if claimed.get('verified') or claimed.get('underpaid'):
                             return {**claimed, 'resolved_reference_source': candidate['source']}
                         skip.add(candidate['digits'])
                         manual_result = manual_result or {**claimed, 'response': safe}
