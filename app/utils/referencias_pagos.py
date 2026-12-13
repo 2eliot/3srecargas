@@ -307,7 +307,7 @@ def _claim_if_covers(order, digits, amount, bank, order_day):
 
 def verify_order_by_referencias(order):
     """Pregunta a Referencias por el pago de esta orden. Devuelve el mismo tipo de resultado que `verify_order_payment` (Pabilo)."""
-    from .payment_verification import _covers_order, get_order_reference_candidates
+    from .payment_verification import _covers_order, find_order_using_payment_id, get_order_reference_candidates
     from .timezone import now_ve, to_ve
 
     bank = order_bank(order) or DEFAULT_BANK
@@ -405,14 +405,14 @@ def verify_order_by_referencias(order):
             source_message = ' Se usó la referencia extraída del comprobante.' if candidate['source'] == 'ai' else ''
             verification_id = f'{bank}:{pago_id}' if pago_id else f'{bank}:orden:{order.order_number}'
             # "ya_aprobado" solo dice que la orden ya tenía un pago aprobado,
-            # NO que ese pago cubra el total. Sin el monto no se puede aprobar.
+            # NO que ese pago cubra el total. Referencias siempre informa el
+            # monto: sin él no se puede comprobar nada y no se aprueba.
             if reported is None:
-                if code == 'ya_aprobado':
-                    return _result(
-                        f'Referencias dice que la orden ya tiene un pago aprobado, pero no informó el monto. '
-                        'Un operador lo revisa a mano.', bank, ok=False, response=safe,
-                    )
-                reported = amount
+                return _result(
+                    'Referencias confirmó el pago, pero no informó el monto. '
+                    'Sin el monto no se puede comprobar que cubra la orden: un operador lo revisa a mano.',
+                    bank, ok=False, response=safe,
+                )
             covered, missing = _covers_order(order, reported)
             if not covered:
                 missing = (missing if missing is not None else (amount - reported)).quantize(
@@ -426,6 +426,12 @@ def verify_order_by_referencias(order):
                     expected_amount=str(amount), minimum_amount=str(amount), reported_amount=str(reported),
                     missing_amount=str(missing), resolved_reference=bank_reference,
                     resolved_reference_source=candidate['source'], response=safe,
+                )
+            other = find_order_using_payment_id(verification_id, order.id) if pago_id else None
+            if other is not None:
+                return _result(
+                    f'Ese pago ya cuenta en la orden #{other.order_number}: no se puede usar en esta. '
+                    'Un operador debe revisarlo.', bank, ok=False, response=safe,
                 )
             return _result(
                 f'Pago verificado correctamente en {info["label"]} (Referencias). Monto: Bs {reported}.{source_message}'.strip(),
