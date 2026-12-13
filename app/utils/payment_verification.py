@@ -231,8 +231,16 @@ def recompute_order_payment_amount(order):
     if not currency or order.amount is None:
         return
 
+    # El monto que paga el cliente es el precio del paquete MENOS el descuento.
+    # Antes se recalculaba sobre order.amount (precio lleno) y al cambiar el
+    # paquete se perdía el cupón: el cliente pagaba de más o la verificación
+    # comparaba contra un monto que no era el cobrado.
+    amount = float(order.amount or 0)
+    discount = float(order.discount_amount or 0)
+    net_amount = max(amount - discount, 0.0)
+
     if currency == 'usd':
-        order.payment_amount = round(float(order.amount), 2)
+        order.payment_amount = round(net_amount, 2)
         return
 
     if currency != 'bs':
@@ -248,6 +256,8 @@ def recompute_order_payment_amount(order):
         if bs_fixed_price is not None and bs_fixed_price <= 0:
             bs_fixed_price = None
     if bs_fixed_price is not None:
+        if amount > 0:
+            bs_fixed_price = bs_fixed_price * (net_amount / amount)
         order.payment_amount = normalize_bs_integer_amount(bs_fixed_price)
         return
 
@@ -255,7 +265,7 @@ def recompute_order_payment_amount(order):
     method = PaymentMethod.query.filter_by(code=method_code).first() if method_code else None
 
     if method and not bool(method.uses_rate):
-        order.payment_amount = normalize_bs_integer_amount(order.amount)
+        order.payment_amount = normalize_bs_integer_amount(net_amount)
         return
 
     try:
@@ -269,7 +279,7 @@ def recompute_order_payment_amount(order):
         usd_rate = game.get_bs_rate(usd_rate)
 
     if usd_rate > 0:
-        order.payment_amount = normalize_bs_integer_amount(float(order.amount) * usd_rate)
+        order.payment_amount = normalize_bs_integer_amount(net_amount * usd_rate)
 
 
 def _coerce_decimal_amount(value):

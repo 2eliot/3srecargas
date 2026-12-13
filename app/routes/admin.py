@@ -2261,6 +2261,34 @@ def order_verify_player_id(order_id):
     return jsonify(payload), status
 
 
+def _recalculate_order_discount(order, new_price, old_amount=None):
+    """Descuento que corresponde al precio nuevo, conservando el cupón o el
+    afiliado que ya tenía la orden. Si el cupón dejó de estar activo, se
+    mantiene el mismo porcentaje que se aplicó al precio viejo."""
+    price = float(new_price or 0)
+    old_amount = float(old_amount if old_amount is not None else (order.amount or 0))
+    old_discount = float(order.discount_amount or 0)
+
+    discount = getattr(order, 'discount', None)
+    if discount is not None:
+        try:
+            value = float(discount.calculate_discount(price))
+        except Exception:
+            value = 0.0
+        if value > 0 or old_discount <= 0:
+            return round(min(value, price), 2)
+
+    affiliate = getattr(order, 'affiliate', None)
+    if affiliate is not None:
+        rate = float(affiliate.client_discount_rate or affiliate.commission_rate or 0)
+        if rate > 0:
+            return round(min(price * rate / 100.0, price), 2)
+
+    if old_amount > 0 and old_discount > 0:
+        return round(min(price * (old_discount / old_amount), price), 2)
+    return 0.0
+
+
 @admin_bp.route('/orders/<int:order_id>/package', methods=['POST'])
 @login_required
 def order_update_package(order_id):
@@ -2302,8 +2330,14 @@ def order_update_package(order_id):
     try:
         old_package_name = order.package.name if order.package else '?'
         old_amount = order.amount
-        order.package_id = new_package.id
+        # Se asigna la RELACIÓN (no solo package_id) para que el recálculo vea
+        # el paquete nuevo: si solo se cambia la clave foránea, SQLAlchemy
+        # conserva el paquete viejo en memoria y payment_amount queda con el
+        # precio anterior (fue lo que pasó con la orden 132049683675).
+        order.package = new_package
         order.amount = new_package.price
+        order.original_amount = new_package.price
+        order.discount_amount = _recalculate_order_discount(order, new_package.price, old_amount=old_amount)
         recompute_order_payment_amount(order)
         order.updated_at = datetime.utcnow()
 
@@ -6835,6 +6869,20 @@ def _order_revenue_usd(order, current_global_rate):
     USD, Bs por tasa normal) order.amount ya es el valor correcto en USD."""
     package = order.package
     bs_price = getattr(package, 'bs_price', None) if package else None
+    # Lo que de verdad se cobró manda: si hubo pagos parciales o el monto
+    # final no coincide con el precio de lista, paid_amount_bs es la fuente.
+    paid_bs = getattr(order, 'paid_amount_bs', None)
+    if (
+        paid_bs is not None
+        and (order.payment_currency or '').lower() == 'bs'
+        and current_global_rate > 0
+    ):
+        try:
+            paid_bs_value = float(paid_bs)
+        except (TypeError, ValueError):
+            paid_bs_value = 0.0
+        if paid_bs_value > 0:
+            return paid_bs_value / current_global_rate
     if (
         bs_price is not None
         and (order.payment_currency or '').lower() == 'bs'
