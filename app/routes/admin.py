@@ -1235,10 +1235,25 @@ def game_add():
     return redirect(url_for('admin_bp.games'))
 
 
+def _deactivate_game_packages(game):
+    """Apaga todos los paquetes activos del juego.
+
+    Se llama al apagar el juego: aunque /checkout/<paquete> ya comprueba que
+    el juego esté activo, apagar también los paquetes cierra cualquier otra
+    puerta (enlaces viejos, caché, APIs) y deja la tienda coherente.
+    """
+    updated = 0
+    for package in Package.query.filter_by(game_id=game.id, is_active=True).all():
+        package.is_active = False
+        updated += 1
+    return updated
+
+
 @admin_bp.route('/games/<int:game_id>/edit', methods=['POST'])
 @login_required
 def game_edit(game_id):
     game = Game.query.get_or_404(game_id)
+    was_active = bool(game.is_active)
     game.name = request.form.get('name', game.name).strip()
     game.category_id = int(request.form.get('category_id', game.category_id))
     game.requires_zone_id = bool(request.form.get('requires_zone_id'))
@@ -1271,8 +1286,15 @@ def game_edit(game_id):
         delete_uploaded_file(game.image)
         game.image = new_image
 
+    deactivated = 0
+    if was_active and not game.is_active:
+        deactivated = _deactivate_game_packages(game)
+
     db.session.commit()
-    flash('Juego actualizado.', 'success')
+    if deactivated:
+        flash(f'Juego actualizado. Se apagaron {deactivated} paquete(s) del juego.', 'success')
+    else:
+        flash('Juego actualizado.', 'success')
     return redirect(url_for('admin_bp.games'))
 
 
@@ -1281,8 +1303,9 @@ def game_edit(game_id):
 def game_delete(game_id):
     game = Game.query.get_or_404(game_id)
     game.is_active = False
+    deactivated = _deactivate_game_packages(game)
     db.session.commit()
-    flash('Juego desactivado.', 'warning')
+    flash(f'Juego desactivado. Se apagaron {deactivated} paquete(s).', 'warning')
     return redirect(url_for('admin_bp.games'))
 
 
