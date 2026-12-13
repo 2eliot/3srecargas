@@ -91,10 +91,11 @@ checkout_bp = Blueprint('checkout_bp', __name__)
 
 # Límite de intentos automáticos por orden (1 al crearla + reintentos del
 # scheduler de recuperación en segundo plano, espaciados por el cooldown de
-# abajo). Con 90 intentos cada 20 s la orden se sigue revisando ~30 minutos.
-# El botón manual del admin siempre puede reintentar (force=True) sin importar
-# este límite.
-AUTO_VERIFY_MAX_ATTEMPTS = 90
+# abajo). Con 540 intentos cada 20 s la orden se sigue revisando ~3 horas: el
+# bot del banco puede tardar mucho en subir el pago a Referencias. El botón
+# manual del admin siempre puede reintentar (force=True) sin importar este
+# límite.
+AUTO_VERIFY_MAX_ATTEMPTS = 540
 AUTO_VERIFY_COOLDOWN_SECONDS = 20
 # Con el pago ya confirmado, cada cuánto se reintenta la ENTREGA (p. ej. si
 # el proveedor se quedó sin saldo). No se vuelve a preguntar a Pabilo.
@@ -103,9 +104,9 @@ DELIVERY_RETRY_SECONDS = 5 * 60
 # esperando. Lo que llega por la ruta pública respeta este mínimo y este tope:
 # sin ellos, un script podía consultar a Pabilo sin parar (cada consulta gasta
 # créditos y toma el lock global, así que además frenaba la verificación de las
-# órdenes de los demás). 300 intentos cada 6 s = ~30 minutos.
+# órdenes de los demás). 1800 intentos cada 6 s = ~3 horas.
 CUSTOMER_VERIFY_MIN_INTERVAL_SECONDS = 6
-CUSTOMER_VERIFY_MAX_ATTEMPTS = 300
+CUSTOMER_VERIFY_MAX_ATTEMPTS = 1800
 
 # Topes por IP. El dueño pidió 3 por minuto y 30 por hora: bajan el flood sin
 # castigar a un cliente normal (varios clientes comparten IP en datos móviles).
