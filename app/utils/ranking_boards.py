@@ -9,6 +9,7 @@ Una cuenta gana puntos recargando con la sesión abierta, por el premio de un ra
 
 Al empezar cada mes se cierra el anterior: se archivan los ganadores (RankingArchive) y se entregan solos los premios marcados "automático".
 """
+import json
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -303,6 +304,32 @@ def mask_player_id(player_id):
     return raw[:4] + '****' if raw else '----'
 
 
+RANKING_EXCLUDED_SETTING = 'ranking_excluded_players'
+
+
+def excluded_player_ids(game_id=None):
+    """IDs que no deben aparecer en los rankings de juego (fraude o abuso).
+
+    Se guarda en `settings` con la clave `ranking_excluded_players` como JSON:
+    {"1": ["4127822446"], "*": ["otro-id"]}. El `*` aplica a todos los juegos.
+    """
+    row = Setting.query.filter_by(key=RANKING_EXCLUDED_SETTING).first()
+    if not row or not (row.value or '').strip():
+        return set()
+    try:
+        data = json.loads(row.value)
+    except (TypeError, ValueError):
+        return set()
+    if not isinstance(data, dict):
+        return set()
+    values = []
+    for key in (str(game_id), '*'):
+        chunk = data.get(key) or []
+        if isinstance(chunk, list):
+            values.extend(chunk)
+    return {str(value).strip() for value in values if str(value).strip()}
+
+
 def mask_nickname(nickname):
     raw = (nickname or '').strip()
     return raw[:3] + '***' if raw else 'Jugador***'
@@ -313,6 +340,7 @@ def game_entries(game_id, target_date=None):
     if not game_id:
         return []
     start_at, end_at = month_range_for_ve(target_date)
+    excluded = excluded_player_ids(game_id)
     orders = (
         Order.query
         .filter(Order.game_id == game_id)
@@ -326,7 +354,7 @@ def game_entries(game_id, target_date=None):
     grouped = {}
     for order in orders:
         player_id = (order.player_id or '').strip()
-        if not player_id:
+        if not player_id or player_id in excluded:
             continue
         bucket = grouped.setdefault(player_id, {
             'player_id': player_id, 'nickname': (order.player_nickname or '').strip(), 'total_units': 0, 'total_spent': 0.0,
