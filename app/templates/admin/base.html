@@ -451,22 +451,43 @@
                 {% endif %}
 
                 <div style="margin-top:16px;padding-top:12px;border-top:1px dashed var(--border-color);">
-                    <h4 style="margin:0 0 4px;font-size:14px;">Programar solo por hora (hora Venezuela)</h4>
+                    <h4 style="margin:0 0 4px;font-size:14px;">Programar por hora (hora Venezuela)</h4>
                     <p class="form-hint" style="margin:0 0 12px;">
-                        De una hora a otra. Si la hora de inicio ya pasó hoy, empieza mañana; si la hora de fin es menor que la de inicio, termina al día siguiente.
+                        De una hora a otra. Puedes hacerlo una sola vez o repetirlo como una alarma: todos los días o un día de la semana. Si cruza medianoche (la hora de fin es menor que la de inicio), termina al día siguiente.
                     </p>
                     <form method="POST" action="{{ url_for('admin_bp.maintenance_schedule_time') }}">
                         <div class="form-grid-2">
                             <div class="form-group">
                                 <label for="maintStartTime">Empieza a las</label>
-                                <input type="time" id="maintStartTime" name="start_time" required>
+                                <input type="time" id="maintStartTime" name="start_time" required value="{{ maintenance_schedule.start_time or (maintenance_schedule.start_value[11:16] if maintenance_schedule.start_value else '') }}">
                             </div>
                             <div class="form-group">
-                                <label for="maintEndTime">Termina a las</label>
-                                <input type="time" id="maintEndTime" name="end_time" required>
+                                <label for="maintEndTime">Termina a los</label>
+                                <input type="time" id="maintEndTime" name="end_time" required value="{{ maintenance_schedule.end_time or (maintenance_schedule.end_value[11:16] if maintenance_schedule.end_value else '') }}">
+                            </div>
+                        </div>
+                        <div class="form-grid-2">
+                            <div class="form-group">
+                                <label for="maintRepeat">Repetir</label>
+                                <select id="maintRepeat" name="repeat" onchange="document.getElementById('maintWeekdayGroup').style.display = this.value === 'weekly' ? '' : 'none'; document.getElementById('maintWeekday').disabled = this.value !== 'weekly';">
+                                    <option value="once" {% if not maintenance_schedule.repeat_mode %}selected{% endif %}>Una sola vez</option>
+                                    <option value="daily" {% if maintenance_schedule.repeat_mode == 'daily' %}selected{% endif %}>Todos los días</option>
+                                    <option value="weekly" {% if maintenance_schedule.repeat_mode == 'weekly' %}selected{% endif %}>Cada semana (elegir día)</option>
+                                </select>
+                            </div>
+                            <div class="form-group" id="maintWeekdayGroup" style="{% if maintenance_schedule.repeat_mode != 'weekly' %}display:none{% endif %}">
+                                <label for="maintWeekday">Día de la semana</label>
+                                <select id="maintWeekday" name="weekday" {% if maintenance_schedule.repeat_mode != 'weekly' %}disabled{% endif %}>
+                                    {% for day_name in ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'] %}
+                                    <option value="{{ loop.index0 }}" {% if maintenance_schedule.repeat_weekday == loop.index0 %}selected{% endif %}>{{ day_name }}</option>
+                                    {% endfor %}
+                                </select>
                             </div>
                         </div>
                         <button type="submit" class="btn-primary">Programar por hora</button>
+                        {% if maintenance_schedule.repeat_mode %}
+                        <span class="form-hint" style="margin:0 0 0 8px;display:inline-block;">{{ maintenance_schedule.repeat_label }}</span>
+                        {% endif %}
                     </form>
                 </div>
             </div>
