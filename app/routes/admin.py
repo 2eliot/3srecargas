@@ -2397,7 +2397,13 @@ def _run_admin_pabilo_reverification(order, reference=None, force_reference=Fals
         return redirect(url_for('admin_bp.order_detail', order_id=order.id))
     try:
         payment_method_config = PaymentMethod.query.filter_by(code=(order.payment_method or '').strip().lower()).first()
-        uses_payer_identity = payment_method_uses_payer_identity_verification(payment_method_config) and not force_reference
+        is_referencias = is_referencias_method(payment_method_config)
+        provider_label = 'Referencias' if is_referencias else 'Pabilo'
+        uses_payer_identity = (
+            not is_referencias
+            and payment_method_uses_payer_identity_verification(payment_method_config)
+            and not force_reference
+        )
 
         reference = str(reference if reference is not None else order.payment_reference or '').strip()
         if not uses_payer_identity and not reference:
@@ -2418,6 +2424,11 @@ def _run_admin_pabilo_reverification(order, reference=None, force_reference=Fals
         if not uses_payer_identity:
             order.payment_reference = reference
             order.payment_reference_last5 = normalize_reference_last5(reference)
+            if is_referencias and reference and reference != previous_reference:
+                # El admin está corrigiendo la referencia (la IA la leyó mal o
+                # el cliente se equivocó): no seguir probando la referencia
+                # vieja ni la extraída del comprobante.
+                order.ai_extracted_reference = None
         order.updated_at = datetime.utcnow()
 
         verification = verify_order_payment(order, force_reference=force_reference)
@@ -2432,16 +2443,17 @@ def _run_admin_pabilo_reverification(order, reference=None, force_reference=Fals
 
         if verification.get('verified'):
             stamp_verified_payment(order, verification)
-            note = '[Admin] Pago re-verificado manualmente en Pabilo.'
+            note = f'[Admin] Pago re-verificado manualmente en {provider_label}.'
             if uses_payer_identity:
-                note = '[Admin] Pago re-verificado manualmente en Pabilo con telefono y cedula del pagador.'
+                note = f'[Admin] Pago re-verificado manualmente en {provider_label} con telefono y cedula del pagador.'
             elif previous_reference and previous_reference != reference:
-                note = f'[Admin] Referencia bancaria actualizada de {previous_reference} a {reference} y pago re-verificado en Pabilo.'
+                note = (f'[Admin] Referencia bancaria actualizada de {previous_reference} a {reference} '
+                        f'y pago re-verificado en {provider_label}.')
             existing_notes = order.notes or ''
             if note not in existing_notes:
                 order.notes = (existing_notes + '\n' + note).strip()
             db.session.commit()
-            flash(verification.get('message') or 'Pago re-verificado correctamente en Pabilo.', 'success')
+            flash(verification.get('message') or f'Pago re-verificado correctamente en {provider_label}.', 'success')
             return redirect(url_for('admin_bp.order_detail', order_id=order.id))
 
         if verification.get('underpaid'):
@@ -2465,7 +2477,7 @@ def _run_admin_pabilo_reverification(order, reference=None, force_reference=Fals
             flash(message, category)
             return redirect(url_for('admin_bp.order_detail', order_id=order.id))
 
-        note = verification.get('message') or 'No se pudo re-verificar el pago en Pabilo.'
+        note = verification.get('message') or f'No se pudo re-verificar el pago en {provider_label}.'
         if previous_verification['payment_verified_at'] or previous_verification['payment_verification_id']:
             for field, value in previous_verification.items():
                 setattr(order, field, value)

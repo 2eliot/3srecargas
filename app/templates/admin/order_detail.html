@@ -519,6 +519,34 @@
                 <pre style="margin-top:8px;padding:10px;background:var(--bg-secondary);border-radius:6px;font-size:11px;overflow-x:auto;white-space:pre-wrap;word-break:break-word">{{ order.payment_verification_raw_response }}</pre>
             </details>
             {% endif %}
+            {% if is_referencias %}
+            <form method="POST" action="{{ url_for('admin_bp.order_update_payment_reference', order_id=order.id) }}" style="margin-bottom:10px;">
+                <div class="form-group">
+                    <label for="payment_reference">Corregir referencia de {{ referencias_label }}</label>
+                    <input
+                        id="payment_reference"
+                        name="payment_reference"
+                        type="text"
+                        value="{{ order.payment_reference or '' }}"
+                        required
+                        minlength="5"
+                        maxlength="30"
+                        inputmode="numeric"
+                        autocomplete="off"
+                        placeholder="Ej: 00834167712"
+                    >
+                    <small style="display:block;margin-top:6px;color:var(--text-muted)">
+                        Si la IA leyó mal la referencia o el cliente se equivocó, escribe la correcta. Se guarda y se re-verifica en {{ referencias_label }} (Referencias). Si el pago no aparece o no cubre el total con la tolerancia del 1 %, la orden queda esperando el pago restante y no se entrega.
+                    </small>
+                </div>
+                <div style="display:flex;gap:10px;flex-wrap:wrap">
+                    <button type="submit" class="btn-secondary">Guardar referencia y validar</button>
+                </div>
+            </form>
+            <form method="POST" action="{{ url_for('admin_bp.order_reverify_payment', order_id=order.id) }}">
+                <button type="submit" class="btn-primary">Validar con la referencia actual</button>
+            </form>
+            {% endif %}
             {% if not is_referencias %}
             {% if payment_method_config and payment_method_config.pabilo_requires_phone_dni %}
             <p style="margin:0 0 12px;color:var(--text-muted)">
