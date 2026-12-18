@@ -433,6 +433,11 @@ _REV_TRANSIENT_PATTERNS = (
     'intenta nuevamente', 'intente nuevamente', 'intentalo nuevamente', 'inténtalo nuevamente',
     'try again', 'no se pudo completar', 'saldo insuficiente', 'insufficient credits',
     'insufficient balance', 'sin saldo', 'temporalmente', 'temporarily', 'timeout',
+    # Canje de Free Fire ID en duda en Hype («... para evitar doble canje»).
+    # Seguro de reintentar desde 2026-12-18: Revendedores deja el PIN reservado
+    # para ese jugador y el reintento usa EL MISMO PIN (un PIN se canjea una
+    # sola vez), así que no hay doble entrega.
+    'doble canje', 'sin confirmacion final', 'sin respuesta final',
 )
 REV_TRANSIENT_RETRY_SECONDS = 5 * 60
 REV_TRANSIENT_MAX_HOURS = 24
