@@ -439,8 +439,16 @@ _REV_TRANSIENT_PATTERNS = (
     # sola vez), así que no hay doble entrega.
     'doble canje', 'sin confirmacion final', 'sin respuesta final',
 )
-REV_TRANSIENT_RETRY_SECONDS = 5 * 60
+REV_TRANSIENT_RETRY_SECONDS = 60
 REV_TRANSIENT_MAX_HOURS = 24
+
+
+def _rev_retry_every_label(seconds=None):
+    """Texto para las notas: 60 -> '60 segundos', 120 -> '2 minutos'."""
+    seconds = max(1, int(REV_TRANSIENT_RETRY_SECONDS if seconds is None else seconds))
+    if seconds % 60 == 0 and seconds >= 120:
+        return f'{seconds // 60} minutos'
+    return f'{seconds} segundos'
 
 
 def is_transient_revendedores_error(message):
@@ -701,7 +709,8 @@ def process_revendedores_queue(order, base_state=None, force=False):
                     'changed': False,
                     'pending_verification': True,
                     'current_step_index': step_index,
-                    'message': 'El proveedor no pudo completar la recarga hace poco; se reintentará sola en unos minutos.',
+                    'message': (f'El proveedor no pudo completar la recarga hace poco; '
+                                f'se reintentará sola en {_rev_retry_every_label()}.'),
                     'category': 'warning',
                 }
         if not force and step.get('first_transient_at'):
@@ -886,7 +895,7 @@ def process_revendedores_queue(order, base_state=None, force=False):
                 # Una sola nota aunque se reintente muchas veces.
                 transient_note = (f'[Revendedores API][Paso {step_index + 1}] El proveedor no pudo completar la recarga '
                                   f'(posible falta de saldo): {rev_error}. Se reintentará sola cada '
-                                  f'{REV_TRANSIENT_RETRY_SECONDS // 60} minutos durante {REV_TRANSIENT_MAX_HOURS} h.')
+                                  f'{_rev_retry_every_label()} durante {REV_TRANSIENT_MAX_HOURS} h.')
                 if transient_note not in (order.notes or ''):
                     order.notes = ((order.notes or '') + '\n' + transient_note).strip()
                 db.session.commit()
@@ -896,7 +905,7 @@ def process_revendedores_queue(order, base_state=None, force=False):
                     'pending_verification': True,
                     'current_step_index': step_index,
                     'message': (f'El proveedor no pudo completar la recarga ahora ({rev_error}). '
-                                f'Se reintentará sola cada {REV_TRANSIENT_RETRY_SECONDS // 60} minutos.'),
+                                f'Se reintentará sola cada {_rev_retry_every_label()}.'),
                     'category': 'warning',
                     **_rev_rejection_flags(steps, step_index, step, 'balance'),
                 }
