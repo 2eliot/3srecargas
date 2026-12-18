@@ -281,6 +281,53 @@ html.sidebar-collapsed .nav-subitem { padding-left: 12px; }
     border: 1px solid var(--border);
 }
 
+/* Saldos de proveedores en la barra superior */
+.topbar-balances {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+.topbar-balance {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-muted);
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    padding: 5px 10px;
+    border-radius: 999px;
+    white-space: nowrap;
+    line-height: 1;
+}
+.topbar-balance .tb-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #64748b;
+    flex: none;
+}
+.topbar-balance .tb-value {
+    color: var(--text);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+.topbar-balance .tb-short { display: none; }
+.topbar-balance.is-ok .tb-dot {
+    background: #4ade80;
+    box-shadow: 0 0 6px rgba(74, 222, 128, .7);
+}
+.topbar-balance.is-ok .tb-value { color: #86efac; }
+.topbar-balance.is-bad .tb-dot { background: #f87171; }
+.topbar-balance.is-bad .tb-value { color: #fca5a5; }
+@media (max-width: 720px) {
+    .topbar-balances { gap: 4px; }
+    .topbar-balance { padding: 4px 7px; font-size: 11px; gap: 4px; }
+    .topbar-balance .tb-name { display: none; }
+    .topbar-balance .tb-short { display: inline; }
+}
+
 .admin-content { padding: 20px; max-width: 1300px; }
 
 .sidebar-overlay { display: none; }
@@ -1858,6 +1905,14 @@ a.status-review-used:hover { background: linear-gradient(135deg, #f43f4f, #a3121
     .topbar-title {
         font-size: 15px;
         min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .topbar-balance {
+        padding: 3px 6px;
+        font-size: 10px;
+        gap: 3px;
     }
     .topbar-user {
         font-size: 12px;

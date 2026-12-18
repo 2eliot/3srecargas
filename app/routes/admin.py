@@ -6382,6 +6382,97 @@ def centralone_balance():
     return jsonify(payload)
 
 
+_PROVIDER_BALANCES_CACHE = {'at': 0.0, 'data': None}
+_PROVIDER_BALANCES_TTL_SECONDS = 30
+
+
+def _provider_balance_revendedores():
+    base_url = (current_app.config.get('REVENDEDORES_BASE_URL') or '').rstrip('/')
+    api_key = (current_app.config.get('REVENDEDORES_API_KEY') or '').strip()
+    item = {'key': 'revendedores', 'name': 'Revendedores', 'ok': False, 'balance': None, 'currency': 'USD'}
+    if not base_url or not api_key:
+        item['error'] = 'Falta configurar REVENDEDORES_BASE_URL / REVENDEDORES_API_KEY.'
+        return item
+    try:
+        response = requests.get(
+            f'{base_url}/api/v1/balance',
+            headers={'X-API-Key': api_key, 'Accept': 'application/json'},
+            timeout=8,
+        )
+    except requests.RequestException:
+        item['error'] = 'No se pudo conectar con Revendedores.'
+        return item
+    if response.status_code != 200:
+        item['error'] = f'Revendedores respondió HTTP {response.status_code}.'
+        return item
+    try:
+        data = response.json()
+    except ValueError:
+        item['error'] = 'Revendedores devolvió una respuesta inválida.'
+        return item
+    user = data.get('user') if isinstance(data, dict) else None
+    raw = user.get('balance') if isinstance(user, dict) else (data.get('balance') if isinstance(data, dict) else None)
+    try:
+        balance = float(raw)
+    except (TypeError, ValueError):
+        item['error'] = 'Revendedores no informó el saldo.'
+        return item
+    item['ok'] = True
+    item['balance'] = balance
+    return item
+
+
+def _provider_balance_centralone():
+    item = {'key': 'centralone', 'name': 'Central One', 'ok': False, 'balance': None, 'currency': 'USD'}
+    _, api_key = get_centralone_env()
+    if not api_key:
+        item['error'] = 'Falta configurar CENTRALONE_API_KEY.'
+        return item
+    try:
+        balance = fetch_central_one_balance()
+    except (CentralOneError, CentralOneUnknown) as exc:
+        item['error'] = _central_one_error_text(exc)
+        return item
+    except Exception:
+        item['error'] = 'No se pudo consultar Central One.'
+        return item
+
+    def _num(key):
+        try:
+            return float(balance.get(key))
+        except (TypeError, ValueError):
+            return None
+
+    available = _num('available_balance')
+    if available is None:
+        item['error'] = 'Central One no informó el saldo disponible.'
+        return item
+    item['ok'] = True
+    item['balance'] = available
+    item['held'] = _num('held_balance')
+    item['total'] = _num('total_balance')
+    item['currency'] = balance.get('currency') or 'USD'
+    return item
+
+
+@admin_bp.route('/providers/balance', methods=['GET'])
+@login_required
+def provider_balances():
+    """Saldo disponible de cada proveedor para la barra superior del admin.
+
+    Se cachea unos segundos por proceso para no consultar a los proveedores en
+    cada página; el encabezado lo vuelve a pedir en segundo plano.
+    """
+    now = time.monotonic()
+    cached = _PROVIDER_BALANCES_CACHE.get('data')
+    if cached is not None and (now - _PROVIDER_BALANCES_CACHE.get('at', 0.0)) < _PROVIDER_BALANCES_TTL_SECONDS:
+        return jsonify({'ok': True, 'providers': cached, 'cached': True})
+    providers = [_provider_balance_revendedores(), _provider_balance_centralone()]
+    _PROVIDER_BALANCES_CACHE['at'] = now
+    _PROVIDER_BALANCES_CACHE['data'] = providers
+    return jsonify({'ok': True, 'providers': providers, 'cached': False})
+
+
 def _json_dict(text):
     try:
         value = json.loads(text or '')

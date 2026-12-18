@@ -355,6 +355,18 @@
                 </svg>
             </button>
             <h1 class="topbar-title">{% block page_title %}Dashboard{% endblock %}</h1>
+            <div class="topbar-balances" id="topbarBalances" aria-label="Saldo de proveedores">
+                <span class="topbar-balance" id="balanceRevendedores" title="Saldo de Revendedores">
+                    <span class="tb-dot"></span>
+                    <span class="tb-name">Revendedores</span><span class="tb-short">Rev.</span>
+                    <span class="tb-value">…</span>
+                </span>
+                <span class="topbar-balance" id="balanceCentralOne" title="Saldo de Central One">
+                    <span class="tb-dot"></span>
+                    <span class="tb-name">Central One</span><span class="tb-short">C1</span>
+                    <span class="tb-value">…</span>
+                </span>
+            </div>
             <div class="topbar-user">
                 <span>{{ current_user.username }}</span>
             </div>
@@ -687,6 +699,70 @@ document.addEventListener('change', function (evt) {
         url.searchParams.delete('maintenance');
         window.history.replaceState(null, '', url.pathname + (url.search || '') + url.hash);
     } catch (e) {}
+})();
+</script>
+<script>
+(function () {
+    var box = document.getElementById('topbarBalances');
+    if (!box) return;
+    var cards = {
+        revendedores: document.getElementById('balanceRevendedores'),
+        centralone: document.getElementById('balanceCentralOne')
+    };
+    var labels = { revendedores: 'Revendedores', centralone: 'Central One' };
+
+    function money(value) {
+        if (value === null || value === undefined || value === '' || isNaN(Number(value))) return '—';
+        return '$' + Number(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function paint(key, item) {
+        var el = cards[key];
+        if (!el) return;
+        var valueEl = el.querySelector('.tb-value');
+        var name = labels[key] || key;
+        el.classList.remove('is-ok', 'is-bad');
+        if (item && item.ok) {
+            valueEl.textContent = money(item.balance);
+            el.classList.add('is-ok');
+            var title = name + ': ' + money(item.balance) + ' disponible';
+            if (key === 'centralone' && item.held !== null && item.held !== undefined) {
+                title += ' · retenido ' + money(item.held);
+            }
+            if (key === 'centralone' && item.total !== null && item.total !== undefined) {
+                title += ' · total ' + money(item.total);
+            }
+            el.title = title;
+        } else {
+            valueEl.textContent = '—';
+            el.classList.add('is-bad');
+            el.title = name + ': ' + ((item && item.error) || 'No se pudo consultar el saldo.');
+        }
+    }
+
+    function markAllDown() {
+        Object.keys(cards).forEach(function (key) { paint(key, null); });
+    }
+
+    function loadBalances() {
+        fetch('{{ url_for("admin_bp.provider_balances") }}', {
+            credentials: 'same-origin',
+            headers: { 'Accept': 'application/json' }
+        })
+            .then(function (response) { return response.json(); })
+            .then(function (data) {
+                var list = (data && data.providers) || [];
+                var byKey = {};
+                list.forEach(function (item) { if (item && item.key) byKey[item.key] = item; });
+                Object.keys(cards).forEach(function (key) { paint(key, byKey[key]); });
+            })
+            .catch(markAllDown);
+    }
+
+    loadBalances();
+    setInterval(function () {
+        if (!document.hidden) loadBalances();
+    }, 60000);
 })();
 </script>
 {% block extra_js %}{% endblock %}
