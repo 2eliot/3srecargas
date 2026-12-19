@@ -443,7 +443,7 @@ _REV_TRANSIENT_PATTERNS = (
     # Se reintenta solo, siempre consultando antes el estado del intento.
     'error temporal', 'hyper respondio', 'despues de enviar el canje',
 )
-REV_TRANSIENT_RETRY_SECONDS = 60
+REV_TRANSIENT_RETRY_SECONDS = 30
 REV_TRANSIENT_MAX_HOURS = 24
 
 
