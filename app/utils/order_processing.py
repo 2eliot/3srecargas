@@ -438,9 +438,24 @@ _REV_TRANSIENT_PATTERNS = (
     # para ese jugador y el reintento usa EL MISMO PIN (un PIN se canjea una
     # sola vez), así que no hay doble entrega.
     'doble canje', 'sin confirmacion final', 'sin respuesta final',
+    # Hype (canje de Free Fire ID) puede responder un error temporal DESPUÉS
+    # de enviar el canje: es un intento en duda (pudo o no haberse canjeado).
+    # Se reintenta solo, siempre consultando antes el estado del intento.
+    'error temporal', 'hyper respondio', 'despues de enviar el canje',
 )
 REV_TRANSIENT_RETRY_SECONDS = 60
 REV_TRANSIENT_MAX_HOURS = 24
+
+
+def _rev_transient_is_ambiguous(message):
+    """True si el error temporal ocurrió DESPUÉS de enviar el canje/recarga:
+    el intento pudo haberse completado. Antes de generar otro intento hay que
+    confirmar en el proveedor cómo terminó el anterior."""
+    text = str(message or '').strip().lower()
+    return any(needle in text for needle in (
+        'doble canje', 'sin confirmacion final', 'sin respuesta final',
+        'error temporal', 'hyper respondio', 'despues de enviar el canje',
+    ))
 
 
 def _rev_retry_every_label(seconds=None):
@@ -881,8 +896,9 @@ def process_revendedores_queue(order, base_state=None, force=False):
                     'blocked_cause': '',
                     'transient_failures': int(step.get('transient_failures') or 0) + 1,
                     'retry_after': (now + timedelta(seconds=REV_TRANSIENT_RETRY_SECONDS)).isoformat(),
-                    # Rechazo explícito: no cambia la duda de intentos anteriores.
-                    'ambiguous_attempt': bool(step.get('ambiguous_attempt')),
+                    # Un error temporal después de enviar el canje deja el intento
+                    # en duda: no se genera otro sin confirmar antes su estado.
+                    'ambiguous_attempt': bool(step.get('ambiguous_attempt')) or _rev_transient_is_ambiguous(rev_error),
                 })
                 if not step.get('first_transient_at'):
                     step['first_transient_at'] = now.isoformat()
