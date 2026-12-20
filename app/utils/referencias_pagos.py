@@ -258,6 +258,15 @@ def _claim_if_covers(order, digits, amount, bank, order_day):
         pago = mine[0]
     elif len(available) == 1:
         pago = available[0]
+    elif len(available) > 1:
+        # Varios pagos sin usar terminan igual (referencias con pocas cifras
+        # útiles, p. ej. "000000069" termina en "69"): solo se toma si UNO
+        # coincide exactamente con el monto de la orden. Si hay dos o ninguno,
+        # queda ambiguo y no se adivina.
+        exact = [p for p in available if _same_amount(p.get('monto'), amount)]
+        if len(exact) != 1:
+            return None
+        pago = exact[0]
     else:
         # El pago existe pero ya lo tomó otra orden/plataforma: se dice dónde
         # para que el admin no pierda tiempo buscándolo.
