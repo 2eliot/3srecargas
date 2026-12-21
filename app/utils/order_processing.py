@@ -442,6 +442,11 @@ _REV_TRANSIENT_PATTERNS = (
     # de enviar el canje: es un intento en duda (pudo o no haberse canjeado).
     # Se reintenta solo, siempre consultando antes el estado del intento.
     'error temporal', 'hyper respondio', 'despues de enviar el canje',
+    # Respuesta genérica de Revendedores cuando la recarga falla en su lado
+    # («Recharge status='error'»). Antes se tomaba como rechazo definitivo y
+    # había que confirmar a mano en Revendedores; ahora se reintenta solo
+    # consultando antes el estado del intento (ver _rev_transient_is_ambiguous).
+    "recharge status='error'", 'recharge status="error"',
 )
 REV_TRANSIENT_RETRY_SECONDS = 30
 REV_TRANSIENT_MAX_HOURS = 24
@@ -455,6 +460,7 @@ def _rev_transient_is_ambiguous(message):
     return any(needle in text for needle in (
         'doble canje', 'sin confirmacion final', 'sin respuesta final',
         'error temporal', 'hyper respondio', 'despues de enviar el canje',
+        "recharge status='error'", 'recharge status="error"',
     ))
 
 
