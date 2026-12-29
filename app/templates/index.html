@@ -114,7 +114,10 @@
             </div>
             <p class="form-hint" id="playerHint">El sistema verificará tu ID automáticamente antes de pagar.</p>
             <div class="nx-recent-players" id="recentPlayers" hidden>
-                <p class="nx-recent-players-title">Últimos ID usados</p>
+                <div class="nx-recent-players-head">
+                    <p class="nx-recent-players-title">Últimos ID usados</p>
+                    <span class="nx-recent-players-hint">Toca para usar</span>
+                </div>
                 <div class="nx-recent-players-list" id="recentPlayersList"></div>
             </div>
         </section>
@@ -567,6 +570,22 @@
     window.PRESELECT_PLAYER_ID = {{ (preselect_player_id or '')|tojson }};
     window.PRESELECT_ZONE_ID = {{ (preselect_zone_id or '')|tojson }};
     window.RECENT_PLAYER_IDS = {{ (recent_player_ids or {})|tojson }};
+    {% if config.DEBUG %}
+    window.NX_RECENT_PLAYER_SAMPLES = [
+        { id: '1234567890', name: 'Jugador de prueba 1', zone: '1234',
+          last_package: '572💎', last_order_at: Date.now() - 1 * 86400000,
+          at: Date.now() - 1 * 86400000, verified: true },
+        { id: '9876543210', name: 'Jugador de prueba 2', zone: '5678',
+          last_package: '168💎', last_order_at: Date.now() - 2 * 86400000,
+          at: Date.now() - 2 * 86400000, verified: true },
+        { id: '1112223334', name: 'Jugador de prueba 3', zone: '9012',
+          last_package: '86💎', last_order_at: Date.now() - 5 * 86400000,
+          at: Date.now() - 5 * 86400000, verified: true },
+        { id: '5556667778', name: 'Jugador de prueba 4', zone: '3456',
+          last_package: '343💎', last_order_at: Date.now() - 10 * 86400000,
+          at: Date.now() - 10 * 86400000, verified: true }
+    ];
+    {% endif %}
     window.USD_RATE_BS = {{ usd_rate|default(0)|safe }};
     window.DEFAULT_PACKAGE_ID = {{ default_package_id if default_package_id is not none else 'null'|safe }};
     window.NX_BINANCE_AUTO = {{ 'true' if binance_auto_enabled else 'false' }};

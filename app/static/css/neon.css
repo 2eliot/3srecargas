@@ -1316,8 +1316,15 @@ body.drawer-open { overflow: hidden; }
 
 /* Últimos ID usados por la persona (debajo del campo de Player ID) */
 .nx-recent-players { margin-top: 10px; }
-.nx-recent-players-title {
+.nx-recent-players-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
     margin: 0 0 6px;
+}
+.nx-recent-players-title {
+    margin: 0;
     font-family: var(--nx-font-display);
     font-size: 10px;
     font-weight: 900;
@@ -1325,14 +1332,32 @@ body.drawer-open { overflow: hidden; }
     text-transform: uppercase;
     color: var(--nx-muted);
 }
-.nx-recent-players-list { display: flex; flex-direction: column; gap: 6px; }
+.nx-recent-players-hint {
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--nx-dim);
+    white-space: nowrap;
+}
+.nx-recent-players-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+}
+.nx-recent-player-row {
+    position: relative;
+    display: flex;
+    min-width: 0;
+}
 .nx-recent-player {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
+    flex: 1;
+    min-width: 0;
+    align-items: stretch;
+    justify-content: flex-start;
     gap: 10px;
     width: 100%;
-    padding: 8px 12px;
+    height: 100%;
+    padding: 8px 24px 8px 8px;
     border-radius: 10px;
     border: 1px solid rgba(255,255,255,.12);
     background: rgba(255,255,255,.035);
@@ -1348,13 +1373,79 @@ body.drawer-open { overflow: hidden; }
     background: rgba(239,68,68,.1);
     outline: none;
 }
+.nx-recent-player-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+    min-width: 0;
+}
+.nx-recent-player-name-row {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+}
 .nx-recent-player-name {
+    flex: 0 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 12px;
+    font-size: 11.5px;
+    line-height: 1.2;
     font-weight: 800;
+    color: #f6d36b;
+    background: linear-gradient(110deg, #9a6813 0%, #ffe9a3 22%, #f2c14a 42%, #fff6d0 55%, #d39b24 74%, #ffecae 100%);
+    background-size: 220% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    filter: drop-shadow(0 1px 1px rgba(0,0,0,.78)) drop-shadow(0 0 5px rgba(255,213,100,.55));
+    animation: nx-recent-silver 3.4s linear infinite;
+}
+@keyframes nx-recent-silver {
+    0% { background-position: 200% 0; }
+    100% { background-position: -20% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .nx-recent-player-name {
+        animation: none;
+        background-position: 50% 0;
+    }
+}
+.nx-recent-player-verified {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 12px;
+    height: 12px;
+    filter: drop-shadow(0 0 3px rgba(59,130,246,.6));
+}
+.nx-recent-player-verified svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+.nx-recent-player-meta {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: 9.5px;
+    line-height: 1.28;
+    font-weight: 700;
+    color: #ffffff;
+    text-shadow: 0 1px 2px rgba(0,0,0,.65);
+}
+.nx-recent-player-date {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: 9px;
+    line-height: 1.25;
+    font-weight: 600;
+    color: var(--nx-dim);
+    opacity: .9;
 }
 .nx-recent-player-id {
     flex: 0 0 auto;
@@ -1362,6 +1453,31 @@ body.drawer-open { overflow: hidden; }
     font-weight: 700;
     color: var(--nx-muted);
     font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+.nx-recent-player-remove {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    z-index: 1;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border-radius: 7px;
+    border: 1px solid rgba(255,255,255,.12);
+    background: rgba(255,255,255,.05);
+    color: var(--nx-muted);
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+    transition: border-color .2s ease, background .2s ease, color .2s ease;
+}
+.nx-recent-player-remove:hover,
+.nx-recent-player-remove:focus-visible {
+    color: #fff;
+    border-color: rgba(239,68,68,.6);
+    background: rgba(239,68,68,.15);
+    outline: none;
 }
 
 .nx-zone-group { margin-top: 8px; }

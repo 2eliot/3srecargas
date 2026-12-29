@@ -2399,7 +2399,8 @@ window.nxDebug = function () {};
 
     /* ── Últimos ID usados por la persona (3 por juego, con ID y nombre) ── */
     var RECENT_PLAYERS_STORAGE_KEY = 'store:recent-players:v1';
-    var RECENT_PLAYERS_LIMIT = 3;
+    var RECENT_PLAYERS_HIDDEN_KEY = 'store:recent-players-hidden:v1';
+    var RECENT_PLAYERS_LIMIT = 4;
 
     function _recentPlayersStoreRead() {
         try {
@@ -2411,6 +2412,16 @@ window.nxDebug = function () {};
     function _recentPlayersStoreWrite(all) {
         try { localStorage.setItem(RECENT_PLAYERS_STORAGE_KEY, JSON.stringify(all)); } catch (_) {}
     }
+    function _recentPlayersHiddenRead() {
+        try {
+            var raw = localStorage.getItem(RECENT_PLAYERS_HIDDEN_KEY);
+            var parsed = raw ? JSON.parse(raw) : {};
+            return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+        } catch (_) { return {}; }
+    }
+    function _recentPlayersHiddenWrite(all) {
+        try { localStorage.setItem(RECENT_PLAYERS_HIDDEN_KEY, JSON.stringify(all)); } catch (_) {}
+    }
     function _cleanRecentPlayerEntry(raw) {
         if (!raw || typeof raw !== 'object') return null;
         var id = String(raw.id == null ? '' : raw.id).trim();
@@ -2419,12 +2430,38 @@ window.nxDebug = function () {};
             id: id,
             name: String(raw.name == null ? '' : raw.name).trim(),
             zone: String(raw.zone == null ? '' : raw.zone).trim(),
-            at: Number(raw.at) || 0
+            at: Number(raw.at) || 0,
+            last_package: String(raw.last_package == null ? '' : raw.last_package).trim(),
+            last_order_at: Number(raw.last_order_at) || 0,
+            verified: !!raw.verified
         };
     }
     function getCurrentZoneValue() {
         var zoneInput = document.getElementById('zoneId');
         return zoneInput ? String(zoneInput.value || '').trim() : '';
+    }
+    function _pad2(n) {
+        return (n < 10 ? '0' : '') + n;
+    }
+    function formatRecentOrderDate(ts) {
+        var t = Number(ts) || 0;
+        if (!t) return '';
+        var d = new Date(t);
+        if (isNaN(d.getTime())) return '';
+        var now = new Date();
+        var startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+        var startThat = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+        var days = Math.round((startToday - startThat) / 86400000);
+        var datePart;
+        if (days <= 0) datePart = 'hoy';
+        else if (days === 1) datePart = 'ayer';
+        else if (days < 7) datePart = 'hace ' + days + ' días';
+        else datePart = _pad2(d.getDate()) + '/' + _pad2(d.getMonth() + 1);
+        var h = d.getHours();
+        var suffix = h >= 12 ? 'p. m.' : 'a. m.';
+        var h12 = h % 12;
+        if (h12 === 0) h12 = 12;
+        return datePart + ' ' + h12 + ':' + _pad2(d.getMinutes()) + ' ' + suffix;
     }
     function getRecentPlayersForGame(gameId) {
         if (!gameId) return [];
@@ -2437,6 +2474,11 @@ window.nxDebug = function () {};
             if (!cur) { merged[e.id] = e; return; }
             if (e.name && (!cur.name || e.at >= cur.at)) cur.name = e.name;
             if (e.zone && (!cur.zone || e.at >= cur.at)) cur.zone = e.zone;
+            if (e.last_package && (!cur.last_package || (e.last_order_at || 0) > (cur.last_order_at || 0))) {
+                cur.last_package = e.last_package;
+                cur.last_order_at = e.last_order_at || 0;
+            }
+            if (e.verified) cur.verified = true;
             if (e.at > cur.at) cur.at = e.at;
         }
         var remote = (window.RECENT_PLAYER_IDS && window.RECENT_PLAYER_IDS[key]) || [];
@@ -2444,15 +2486,35 @@ window.nxDebug = function () {};
         var localAll = _recentPlayersStoreRead();
         var local = localAll[key];
         if (Object.prototype.toString.call(local) === '[object Array]') local.forEach(add);
-        var list = [];
-        for (var id in merged) {
-            if (Object.prototype.hasOwnProperty.call(merged, id)) list.push(merged[id]);
+        var hidden = _recentPlayersHiddenRead()[key];
+        function isHidden(id) {
+            return Object.prototype.toString.call(hidden) === '[object Array]' && hidden.indexOf(id) !== -1;
+        }
+        function buildList() {
+            var out = [];
+            for (var id in merged) {
+                if (Object.prototype.hasOwnProperty.call(merged, id) && !isHidden(id)) out.push(merged[id]);
+            }
+            return out;
+        }
+        var list = buildList();
+        // Solo en el servidor local (modo debug): si todavía no hay historial,
+        // muestra IDs de ejemplo para ver el diseño. En producción no existe.
+        if (!list.length && Object.prototype.toString.call(window.NX_RECENT_PLAYER_SAMPLES) === '[object Array]') {
+            window.NX_RECENT_PLAYER_SAMPLES.forEach(add);
+            list = buildList();
         }
         list.sort(function (a, b) { return (b.at || 0) - (a.at || 0); });
         return list.slice(0, RECENT_PLAYERS_LIMIT);
     }
-    function rememberRecentPlayer(gameId, id, name, zone) {
-        var e = _cleanRecentPlayerEntry({ id: id, name: name, zone: zone, at: Date.now() });
+    function rememberRecentPlayer(gameId, id, name, zone, extra) {
+        extra = extra || {};
+        var e = _cleanRecentPlayerEntry({
+            id: id, name: name, zone: zone, at: Date.now(),
+            last_package: extra.last_package || '',
+            last_order_at: extra.last_order_at || 0,
+            verified: !!extra.verified
+        });
         if (!gameId || !e) return;
         var key = String(gameId);
         var all = _recentPlayersStoreRead();
@@ -2467,10 +2529,44 @@ window.nxDebug = function () {};
         if (prev) {
             if (!e.name && prev.name) e.name = prev.name;
             if (!e.zone && prev.zone) e.zone = prev.zone;
+            if (!e.last_package && prev.last_package) {
+                e.last_package = prev.last_package;
+                e.last_order_at = prev.last_order_at || 0;
+            }
+            if (!e.verified && prev.verified) e.verified = true;
         }
         next.unshift(e);
         all[key] = next.slice(0, 10);
         _recentPlayersStoreWrite(all);
+        var hiddenAll = _recentPlayersHiddenRead();
+        var hidden = hiddenAll[key];
+        if (Object.prototype.toString.call(hidden) === '[object Array]') {
+            var pos = hidden.indexOf(e.id);
+            if (pos !== -1) {
+                hidden.splice(pos, 1);
+                hiddenAll[key] = hidden;
+                _recentPlayersHiddenWrite(hiddenAll);
+            }
+        }
+        if (currentGame && String(currentGame.id) === key) renderRecentPlayers(currentGame);
+    }
+    function removeRecentPlayer(gameId, id) {
+        if (!gameId || !id) return;
+        var key = String(gameId);
+        var all = _recentPlayersStoreRead();
+        var list = (Object.prototype.toString.call(all[key]) === '[object Array]') ? all[key] : [];
+        var next = [];
+        for (var i = 0; i < list.length; i++) {
+            var cur = _cleanRecentPlayerEntry(list[i]);
+            if (cur && cur.id !== id) next.push(cur);
+        }
+        all[key] = next;
+        _recentPlayersStoreWrite(all);
+        var hiddenAll = _recentPlayersHiddenRead();
+        var hidden = (Object.prototype.toString.call(hiddenAll[key]) === '[object Array]') ? hiddenAll[key] : [];
+        if (hidden.indexOf(id) === -1) hidden.push(id);
+        hiddenAll[key] = hidden;
+        _recentPlayersHiddenWrite(hiddenAll);
         if (currentGame && String(currentGame.id) === key) renderRecentPlayers(currentGame);
     }
     function useRecentPlayer(item) {
@@ -2509,23 +2605,75 @@ window.nxDebug = function () {};
             return;
         }
         items.forEach(function (item) {
+            var row = document.createElement('div');
+            row.className = 'nx-recent-player-row';
+
             var btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'nx-recent-player';
             btn.dataset.recentPlayerId = item.id;
             btn.setAttribute('aria-label', item.name ? ('Usar ' + item.name + ', ID ' + item.id) : ('Usar ID ' + item.id));
+
+            var info = document.createElement('span');
+            info.className = 'nx-recent-player-info';
+            var nameRow = document.createElement('span');
+            nameRow.className = 'nx-recent-player-name-row';
             var nameEl = document.createElement('span');
             nameEl.className = 'nx-recent-player-name';
             nameEl.textContent = item.name || ('ID ' + item.id);
-            btn.appendChild(nameEl);
-            if (item.name) {
-                var idEl = document.createElement('span');
-                idEl.className = 'nx-recent-player-id';
-                idEl.textContent = 'ID ' + item.id;
-                btn.appendChild(idEl);
+            nameRow.appendChild(nameEl);
+            if (item.verified && item.name) {
+                var verEl = document.createElement('span');
+                verEl.className = 'nx-recent-player-verified';
+                verEl.setAttribute('aria-label', 'Verificado');
+                verEl.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true" focusable="false">' +
+                    '<circle cx="12" cy="12" r="11" fill="#2f8cff"></circle>' +
+                    '<path d="M6.8 12.4l3.4 3.4 7-7.4" fill="none" stroke="#fff" stroke-width="2.6" ' +
+                    'stroke-linecap="round" stroke-linejoin="round"></path></svg>';
+                nameRow.appendChild(verEl);
             }
+            info.appendChild(nameRow);
+            var detailParts = [];
+            if (item.name) detailParts.push('ID ' + item.id);
+            var showZone = !!(item.zone && isZoneRequired(game));
+            if (showZone) detailParts.push('Zona ' + item.zone);
+            if (item.last_package) detailParts.push(item.last_package);
+            if (detailParts.length) {
+                var metaEl = document.createElement('span');
+                metaEl.className = 'nx-recent-player-meta';
+                metaEl.textContent = detailParts.join(' · ');
+                info.appendChild(metaEl);
+            }
+            var dateLine = '';
+            if (item.last_package) {
+                dateLine = formatRecentOrderDate(item.last_order_at || item.at);
+            } else if (item.last_order_at) {
+                var dateOnly = formatRecentOrderDate(item.last_order_at);
+                if (dateOnly) dateLine = 'Última recarga: ' + dateOnly;
+            }
+            if (dateLine) {
+                var dateEl = document.createElement('span');
+                dateEl.className = 'nx-recent-player-date';
+                dateEl.textContent = dateLine;
+                info.appendChild(dateEl);
+            }
+            btn.appendChild(info);
             btn.addEventListener('click', function () { useRecentPlayer(item); });
-            listEl.appendChild(btn);
+            row.appendChild(btn);
+
+            var removeBtn = document.createElement('button');
+            removeBtn.type = 'button';
+            removeBtn.className = 'nx-recent-player-remove';
+            removeBtn.setAttribute('aria-label', 'Quitar ' + (item.name || ('ID ' + item.id)));
+            removeBtn.textContent = '\u00d7';
+            removeBtn.addEventListener('click', function (ev) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                removeRecentPlayer(game.id, item.id);
+            });
+            row.appendChild(removeBtn);
+
+            listEl.appendChild(row);
         });
         wrap.hidden = false;
         wrap.style.display = '';
@@ -2656,13 +2804,13 @@ window.nxDebug = function () {};
 
         if (uid === verifyState.lastUidVerified) {
             var n0 = getVerifyCachedNick(uid);
-            if (n0) { setNickUIOk(n0); rememberRecentPlayer(verifyState.gameId, uid, n0, getCurrentZoneValue()); return; }
+            if (n0) { setNickUIOk(n0); rememberRecentPlayer(verifyState.gameId, uid, n0, getCurrentZoneValue(), { verified: true }); return; }
         }
         var cached = getVerifyCachedNick(uid);
         if (cached) {
             verifyState.lastUidVerified = uid;
             setNickUIOk(cached);
-            rememberRecentPlayer(verifyState.gameId, uid, cached, getCurrentZoneValue());
+            rememberRecentPlayer(verifyState.gameId, uid, cached, getCurrentZoneValue(), { verified: true });
             return;
         }
 
@@ -2702,7 +2850,7 @@ window.nxDebug = function () {};
                     setVerifyCachedNick(uid, nick);
                     verifyState.lastUidVerified = uid;
                     setNickUIOk(nick);
-                    rememberRecentPlayer(gidForRequest || verifyState.gameId, uid, nick, getCurrentZoneValue());
+                    rememberRecentPlayer(gidForRequest || verifyState.gameId, uid, nick, getCurrentZoneValue(), { verified: true });
                 });
             })
             .catch(function(e) {
@@ -4177,7 +4325,12 @@ window.nxDebug = function () {};
                         currentGame.id,
                         String(recentIdInput.value || '').trim(),
                         recentNickInput ? recentNickInput.value : '',
-                        getCurrentZoneValue()
+                        getCurrentZoneValue(),
+                        {
+                            last_package: selectedPackage ? String(selectedPackage.name || '') : '',
+                            last_order_at: Date.now(),
+                            verified: !!(recentNickInput && String(recentNickInput.value || '').trim())
+                        }
                     );
                 }
             }

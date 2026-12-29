@@ -64,7 +64,7 @@ def _get_setting_val(key, default=''):
 
 
 def _recent_player_ids_for_account():
-    """Últimos 3 IDs usados por la cuenta en cada juego (con su nombre si se conoce).
+    """Últimos 4 IDs usados por la cuenta en cada juego (con su nombre si se conoce).
 
     Solo aplica a cuentas registradas/Google: se sacan de sus propias órdenes
     (account_user_id). Los invitados usan el historial local del navegador.
@@ -75,7 +75,8 @@ def _recent_player_ids_for_account():
             return {}
         rows = (
             db.session.query(Order.game_id, Order.player_id, Order.player_nickname,
-                             Order.zone_id, Order.created_at)
+                             Order.zone_id, Order.created_at, Order.status, Package.name)
+            .outerjoin(Package, Package.id == Order.package_id)
             .filter(Order.account_user_id == current_user.id,
                     Order.player_id.isnot(None), Order.player_id != '')
             .order_by(Order.created_at.desc(), Order.id.desc())
@@ -87,27 +88,39 @@ def _recent_player_ids_for_account():
 
     epoch = datetime(1970, 1, 1)
     by_game = {}
-    for game_id, player_id, nickname, zone_id, created_at in rows:
+    for game_id, player_id, nickname, zone_id, created_at, status, package_name in rows:
         player_id = (player_id or '').strip()
         if not game_id or not player_id:
             continue
+        nickname = (nickname or '').strip()
+        package_name = (package_name or '').strip() if status in ('completed', 'approved') else ''
         entries = by_game.setdefault(str(game_id), [])
         found = next((e for e in entries if e['id'] == player_id), None)
         if found is None:
-            if len(entries) >= 3:
+            if len(entries) >= 4:
                 continue
             at_ms = int((created_at - epoch).total_seconds() * 1000) if created_at else 0
             entries.append({
                 'id': player_id,
-                'name': (nickname or '').strip(),
+                'name': nickname,
                 'zone': (zone_id or '').strip(),
                 'at': at_ms,
+                'last_package': package_name,
+                'last_order_at': at_ms if package_name else 0,
+                'verified': bool(nickname),
             })
         else:
-            if not found['name'] and (nickname or '').strip():
-                found['name'] = (nickname or '').strip()
+            if not found['name'] and nickname:
+                found['name'] = nickname
+            if nickname:
+                found['verified'] = True
             if not found['zone'] and (zone_id or '').strip():
                 found['zone'] = (zone_id or '').strip()
+            if not found.get('last_package') and package_name:
+                found['last_package'] = package_name
+                found['last_order_at'] = (
+                    int((created_at - epoch).total_seconds() * 1000) if created_at else 0
+                )
     return by_game
 
 
