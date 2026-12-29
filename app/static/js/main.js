@@ -2595,6 +2595,7 @@ window.nxDebug = function () {};
             wrap.hidden = true;
             wrap.style.display = 'none';
             listEl.innerHTML = '';
+            updatePlayerHintVisibility();
             return;
         }
         var items = getRecentPlayersForGame(game.id);
@@ -2602,6 +2603,7 @@ window.nxDebug = function () {};
         if (!items.length) {
             wrap.hidden = true;
             wrap.style.display = 'none';
+            updatePlayerHintVisibility();
             return;
         }
         items.forEach(function (item) {
@@ -2677,6 +2679,7 @@ window.nxDebug = function () {};
         });
         wrap.hidden = false;
         wrap.style.display = '';
+        updatePlayerHintVisibility();
     }
 
     function setNickUIOk(nick) {
@@ -2915,7 +2918,11 @@ window.nxDebug = function () {};
         if (!playerHint || !input) return;
         var isNumericGame = !!(currentGame && getPlayerInputType(currentGame) === 'numeric');
         var hasId = !!(String(input.value || '').trim());
-        playerHint.style.display = (isNumericGame && hasId) ? 'none' : '';
+        var recentWrap = document.getElementById('recentPlayers');
+        var recentList = document.getElementById('recentPlayersList');
+        var hasRecent = !!(isNumericGame && recentWrap && !recentWrap.hidden &&
+            recentWrap.style.display !== 'none' && recentList && recentList.children.length);
+        playerHint.style.display = ((isNumericGame && hasId) || hasRecent) ? 'none' : '';
     }
 
     // La zona (Zone ID / Servidor) es OBLIGATORIA en los juegos que la piden: sin ella el proveedor no puede recargar y la orden se queda trabada.
@@ -3201,6 +3208,7 @@ window.nxDebug = function () {};
         var playerHint = document.getElementById('playerHint');
         var playerInput = document.getElementById('playerId');
         var playerInputType = getPlayerInputType(game);
+        var hintSingleLine = false;
 
         if (!playerSection) return;
 
@@ -3259,6 +3267,7 @@ window.nxDebug = function () {};
                     playerHint.textContent = 'Ingresa correctamente tu ' + fieldLabel + ' (solo números; puede empezar con +) para evitar errores en la recarga.';
                 } else {
                     playerHint.textContent = 'Ingresa correctamente tu ' + fieldLabel + ' para evitar errores en la recarga.';
+                    hintSingleLine = true;
                 }
             }
 
@@ -3284,6 +3293,7 @@ window.nxDebug = function () {};
                     }
                 }
                 if (playerHint) {
+                    hintSingleLine = false;
                     if (zoneDigits) setZoneDigitsHint(playerHint, zoneLabelText, zoneDigits);
                     else playerHint.textContent = 'Ingresa correctamente tu ' + fieldLabel + ' y tu ' + zoneLabelText + ' (los dos son obligatorios) para evitar errores en la recarga.';
                 }
@@ -3296,6 +3306,7 @@ window.nxDebug = function () {};
                 }
             }
         }
+        if (playerHint) playerHint.classList.toggle('nx-hint-one-line', hintSingleLine);
 
         updateVerifyUI(game);
         renderRecentPlayers(game);
