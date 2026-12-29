@@ -77,8 +77,8 @@ def order_status_item(order):
     base = {'kind': 'order', 'order_number': number, 'url': f'/order/{number}'}
 
     def item(state, level, title, body, moment):
-        return {**base, 'id': f'order-{order.id}-{state}', 'level': level, 'title': title, 'body': body,
-                'moment': moment or order.updated_at or order.created_at}
+        return {**base, 'id': f'order-{order.id}-{state}', 'order_state': state, 'level': level, 'title': title,
+                'body': body, 'moment': moment or order.updated_at or order.created_at}
 
     if order.status == 'completed':
         if getattr(order, 'codes_hidden', False):
@@ -112,6 +112,8 @@ def order_status_item(order):
                           order.payment_last_verification_at or order.updated_at)
         incomplete['url'] = f'/order/{number}#completar-pago'
         incomplete['action_label'] = 'Completar pago ›'
+        if missing:
+            incomplete['missing_amount'] = missing
         return incomplete
     if order.status == 'approved' or order.payment_verified_at:
         return item('processing', 'info', 'Tu recarga está en proceso',
@@ -220,6 +222,7 @@ def build_feed(raw_order_numbers, support_token=''):
         feed.append({
             'id': entry['id'], 'kind': entry['kind'], 'level': entry['level'], 'title': entry['title'],
             'body': entry['body'], 'url': entry['url'], 'order_number': entry['order_number'],
+            'order_state': entry.get('order_state', ''), 'missing_amount': entry.get('missing_amount', ''),
             'action_label': entry.get('action_label', ''), 'at': _iso(entry['moment']),
         })
     return feed

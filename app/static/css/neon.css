@@ -5252,6 +5252,87 @@ a.notif-item:active { background: linear-gradient(135deg, rgba(255,255,255,.1), 
 .notif-item.st-ok { --st: 46,204,113; }
 .notif-item.st-bad { --st: 255,59,48; }
 .notif-item.st-neutral { --st: 255,60,85; }
+/* Pago incompleto: rojo/fucsia neón con pulso, sin amarillo */
+.notif-item.st-incomplete {
+    --st: 255,45,95;
+    background: linear-gradient(135deg, rgba(255,45,95,.30), rgba(120,0,38,.46) 55%, rgba(18,0,8,.92));
+    border: 1.5px solid rgba(255,90,130,.9);
+    box-shadow: 0 0 18px rgba(255,45,95,.55), inset 0 0 18px rgba(255,45,95,.22), inset 3px 0 0 #ff2d55;
+    animation: nx-incomplete-card 1.8s ease-in-out infinite;
+}
+@keyframes nx-incomplete-card {
+    0%, 100% { border-color: rgba(255,80,120,.8); box-shadow: 0 0 12px rgba(255,45,95,.48), inset 0 0 14px rgba(255,45,95,.18), inset 3px 0 0 #ff2d55; }
+    50% { border-color: rgba(255,125,160,1); box-shadow: 0 0 26px rgba(255,45,95,.9), inset 0 0 22px rgba(255,45,95,.34), inset 3px 0 0 #ff7aa2; }
+}
+.notif-item.st-incomplete .notif-icon {
+    color: #fff;
+    background:
+        radial-gradient(circle at 30% 16%, rgba(255,255,255,.55), rgba(255,255,255,0) 58%),
+        linear-gradient(150deg, #ff4d79, #b00035);
+    border: 1px solid rgba(255,150,180,.95);
+    box-shadow: inset 0 1px 1px rgba(255,255,255,.5), inset 0 -4px 8px rgba(0,0,0,.28), 0 0 16px rgba(255,45,95,.8);
+    animation: nx-incomplete-icon 1.2s ease-in-out infinite;
+}
+@keyframes nx-incomplete-icon {
+    0%, 100% { transform: scale(1) rotate(0deg); }
+    50% { transform: scale(1.12) rotate(-4deg); }
+}
+.notif-item.st-incomplete .notif-title {
+    color: #fff;
+    background: linear-gradient(135deg, #ff2d55, #c40035);
+    border-color: rgba(255,180,205,.85);
+    box-shadow: 0 0 12px rgba(255,45,95,.7);
+    text-shadow: 0 1px 2px rgba(0,0,0,.5);
+}
+.notif-body.notif-body-incomplete {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.35;
+}
+.notif-incomplete-amount {
+    display: block;
+    font-family: var(--nx-font-display);
+    font-size: 21px;
+    font-weight: 900;
+    line-height: 1.12;
+    color: #fff;
+    letter-spacing: .01em;
+    text-shadow: 0 0 8px rgba(255,80,125,1), 0 0 18px rgba(255,30,85,.75);
+    animation: nx-incomplete-amount 1.6s ease-in-out infinite;
+}
+@keyframes nx-incomplete-amount {
+    0%, 100% { transform: scale(1); text-shadow: 0 0 8px rgba(255,80,125,.95), 0 0 16px rgba(255,30,85,.65); }
+    50% { transform: scale(1.05); text-shadow: 0 0 13px rgba(255,100,145,1), 0 0 28px rgba(255,30,85,.95); }
+}
+.notif-item.st-incomplete .notif-go {
+    margin-top: 10px;
+    padding: 8px 16px;
+    border-radius: 999px;
+    background: linear-gradient(135deg, #ff2d55, #d90429);
+    border: 1px solid rgba(255,255,255,.55);
+    font-size: 13px;
+    font-weight: 900;
+    letter-spacing: .02em;
+    box-shadow: 0 0 14px rgba(255,45,95,.75), inset 0 1px 1px rgba(255,255,255,.35);
+    text-shadow: 0 1px 2px rgba(0,0,0,.35);
+    animation: nx-incomplete-btn 1.8s ease-in-out infinite;
+}
+@keyframes nx-incomplete-btn {
+    0%, 100% { box-shadow: 0 0 10px rgba(255,45,95,.55), inset 0 1px 1px rgba(255,255,255,.3); transform: translateY(0); }
+    50% { box-shadow: 0 0 24px rgba(255,45,95,.95), inset 0 1px 1px rgba(255,255,255,.5); transform: translateY(-1px); }
+}
+.notif-item.st-incomplete:hover .notif-go,
+.notif-item.st-incomplete:focus-visible .notif-go { filter: brightness(1.08); }
+@media (prefers-reduced-motion: reduce) {
+    .notif-item.st-incomplete,
+    .notif-item.st-incomplete .notif-icon,
+    .notif-incomplete-amount,
+    .notif-item.st-incomplete .notif-go { animation: none; }
+}
 /* Cuadrito del ícono de cristal: del color del proceso (amarillo / verde / rojo); las novedades y mensajes del equipo
    van en negro y blanco, igual que en el menú lateral */
 .notif-icon {

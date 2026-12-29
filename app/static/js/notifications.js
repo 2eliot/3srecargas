@@ -71,8 +71,14 @@
     // Color según el proceso de la orden: en proceso = amarillo, aprobada = verde, rechazada = rojo. Los avisos que no
     // son de una orden (novedades y mensajes del equipo) van en tono neutro. El mismo color lo llevan el ícono, la
     // etiqueta del título y el botón "Ver mi orden" (clases st-wait / st-ok / st-bad / st-neutral).
+    function isIncompleteItem(item) {
+        return item && item.kind === 'order' && (
+            item.order_state === 'incomplete' || /-incomplete$/.test(String(item.id || ''))
+        );
+    }
     function statusOf(item) {
         if (item.kind !== 'order') return 'neutral';
+        if (isIncompleteItem(item)) return 'incomplete';
         if (item.level === 'success') return 'ok';
         if (item.level === 'danger') return 'bad';
         return 'wait';
@@ -137,7 +143,19 @@
             title.textContent = item.title;
             var body = document.createElement('p');
             body.className = 'notif-body';
-            body.textContent = item.body;
+            if (isIncompleteItem(item) && item.missing_amount) {
+                body.className += ' notif-body-incomplete';
+                var intro = document.createElement('span');
+                intro.textContent = 'A tu orden #' + (item.order_number || '') + ' le faltan';
+                var amount = document.createElement('strong');
+                amount.className = 'notif-incomplete-amount';
+                amount.textContent = 'Bs ' + item.missing_amount;
+                var tail = document.createElement('span');
+                tail.textContent = 'Toca aquí para subir el pago restante y completarla.';
+                body.append(intro, amount, tail);
+            } else {
+                body.textContent = item.body;
+            }
             var time = document.createElement('p');
             time.className = 'notif-time';
             time.textContent = relativeTime(item.at);
