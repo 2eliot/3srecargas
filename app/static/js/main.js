@@ -2688,7 +2688,12 @@ window.nxDebug = function () {};
         if (!el) return;
         if (!nick) return;
         el.style.color = '#22c55e';
-        el.textContent = 'Nick: ' + nick;
+        el.textContent = '';
+        el.appendChild(document.createTextNode('Nick: '));
+        var nickNameEl = document.createElement('span');
+        nickNameEl.className = 'nx-player-nick-gold';
+        nickNameEl.textContent = nick;
+        el.appendChild(nickNameEl);
         el.style.display = 'block';
         if (btn) {
             btn.textContent = 'Verificado';

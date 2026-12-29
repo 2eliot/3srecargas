@@ -1409,8 +1409,21 @@ body.drawer-open { overflow: hidden; }
     0% { background-position: 200% 0; }
     100% { background-position: -20% 0; }
 }
+.nx-store .player-nickname .nx-player-nick-gold {
+    display: inline-block;
+    font-weight: 800;
+    color: #f6d36b;
+    background: linear-gradient(110deg, #9a6813 0%, #ffe9a3 22%, #f2c14a 42%, #fff6d0 55%, #d39b24 74%, #ffecae 100%);
+    background-size: 220% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    filter: drop-shadow(0 1px 1px rgba(0,0,0,.78)) drop-shadow(0 0 5px rgba(255,213,100,.55));
+    animation: nx-recent-silver 3.4s linear infinite;
+}
 @media (prefers-reduced-motion: reduce) {
-    .nx-recent-player-name {
+    .nx-recent-player-name,
+    .nx-store .player-nickname .nx-player-nick-gold {
         animation: none;
         background-position: 50% 0;
     }
