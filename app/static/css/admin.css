@@ -2338,3 +2338,121 @@ body.is-embed .admin-flashes { top: 8px; right: 8px; }
     margin-top: 12px; padding: 10px 12px; border-radius: 10px; font-size: 13px; line-height: 1.45;
     background: rgba(245,158,11,.12); border: 1px solid rgba(245,158,11,.5); color: #fbbf24;
 }
+
+/* ── Motivos predefinidos al rechazar / notas al aprobar ───────────── */
+.reason-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+    margin: 0 0 10px;
+}
+.reason-presets[hidden] { display: none !important; }
+.reason-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 11px;
+    border-radius: 999px;
+    border: 1px solid rgba(148,163,184,.32);
+    background: linear-gradient(135deg, rgba(255,255,255,.06), rgba(255,255,255,.02));
+    color: var(--text-primary, #e5edf8);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.2;
+    cursor: pointer;
+    transition: border-color .18s ease, background .18s ease, box-shadow .18s ease, transform .12s ease;
+}
+.reason-chip:hover,
+.reason-chip:focus-visible {
+    outline: none;
+    border-color: rgba(248,113,113,.75);
+    background: linear-gradient(135deg, rgba(239,68,68,.18), rgba(127,29,29,.12));
+    box-shadow: 0 0 12px rgba(239,68,68,.25);
+    transform: translateY(-1px);
+}
+.reason-chip:active { transform: translateY(0) scale(.98); }
+.reason-chip-icon { font-size: 13px; line-height: 1; }
+.reason-chip-manual {
+    border-style: dashed;
+    color: var(--text-muted, #94a3b8);
+}
+.reason-chip.is-selected {
+    border-color: #f87171;
+    background: linear-gradient(135deg, rgba(220,38,38,.42), rgba(127,29,29,.34));
+    color: #fff;
+    box-shadow: 0 0 16px rgba(239,68,68,.45), inset 0 1px 1px rgba(255,255,255,.18);
+}
+.reason-presets[data-reason-kind="approve"] .reason-chip:hover,
+.reason-presets[data-reason-kind="approve"] .reason-chip:focus-visible {
+    border-color: rgba(74,222,128,.75);
+    background: linear-gradient(135deg, rgba(34,197,94,.18), rgba(20,83,45,.12));
+    box-shadow: 0 0 12px rgba(34,197,94,.25);
+}
+.reason-presets[data-reason-kind="approve"] .reason-chip.is-selected {
+    border-color: #4ade80;
+    background: linear-gradient(135deg, rgba(22,163,74,.42), rgba(20,83,45,.34));
+    box-shadow: 0 0 16px rgba(34,197,94,.45), inset 0 1px 1px rgba(255,255,255,.18);
+}
+@media (prefers-reduced-motion: reduce) {
+    .reason-chip { transition: none; }
+}
+
+/* Aviso de orden rechazada en el detalle del admin */
+.rejected-reason-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0 0 14px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid rgba(248,113,113,.7);
+    background: linear-gradient(135deg, rgba(220,38,38,.24), rgba(127,29,29,.16));
+    box-shadow: 0 0 18px rgba(239,68,68,.22), inset 0 1px 1px rgba(255,255,255,.08);
+    color: #fecaca;
+    font-size: 13px;
+    line-height: 1.45;
+    animation: admin-rejected-glow 2.4s ease-in-out infinite;
+}
+@keyframes admin-rejected-glow {
+    0%, 100% { border-color: rgba(248,113,113,.6); box-shadow: 0 0 12px rgba(239,68,68,.18); }
+    50% { border-color: rgba(252,165,165,.95); box-shadow: 0 0 24px rgba(239,68,68,.42); }
+}
+.rejected-reason-banner > strong { color: #fca5a5; font-size: 13px; letter-spacing: .04em; }
+.rejected-reason-text { color: #fff; font-weight: 800; }
+@media (prefers-reduced-motion: reduce) { .rejected-reason-banner { animation: none; } }
+
+/* Línea de nota "Motivo de rechazo: ..." resaltada en el detalle */
+.note-reject-chip {
+    flex: 1 1 240px;
+    min-width: 0;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+    padding: 8px 11px;
+    border-radius: 10px;
+    border: 1px solid rgba(248,113,113,.6);
+    background: linear-gradient(135deg, rgba(220,38,38,.22), rgba(127,29,29,.16));
+    box-shadow: 0 0 12px rgba(239,68,68,.2), inset 0 1px 1px rgba(255,255,255,.08);
+    animation: admin-note-reject-glow 2.4s ease-in-out infinite;
+}
+@keyframes admin-note-reject-glow {
+    0%, 100% { box-shadow: 0 0 8px rgba(239,68,68,.16), inset 0 1px 1px rgba(255,255,255,.06); }
+    50% { box-shadow: 0 0 18px rgba(239,68,68,.36), inset 0 1px 1px rgba(255,255,255,.12); }
+}
+.note-reject-label {
+    font-size: 9.5px;
+    font-weight: 900;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: #fca5a5;
+}
+.note-reject-body {
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.4;
+    color: #fff;
+    overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: reduce) { .note-reject-chip { animation: none; } }

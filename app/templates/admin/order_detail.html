@@ -1,15 +1,24 @@
 {% extends 'admin/base.html' %}
+{% from 'admin/_order_reason_presets.html' import reason_presets with context %}
 {% block title %}Orden #{{ order.order_number }}{% endblock %}
 {% block page_title %}Orden #{{ order.order_number }}{% endblock %}
 
 {% macro note_line(line) -%}
     {%- set close = line.find(']') -%}
     {%- set is_time = line.startswith('[') and close == 20 and line[3] == '/' and line[6] == '/' and line[14] == ':' and line[17] == ':' -%}
+    {%- set body = line[close+1:]|trim if is_time else line -%}
+    {%- set is_reject = 'Motivo de rechazo:' in body -%}
     {%- if is_time -%}
         <span class="note-time-chip">{{ line[1:close] }}</span>
-        <span class="note-text">{{ line[close+1:]|trim }}</span>
+    {%- endif -%}
+    {%- if is_reject -%}
+        {%- set reason_text = body.split('Motivo de rechazo:', 1)[1]|trim -%}
+        <span class="note-reject-chip">
+            <span class="note-reject-label">⛔ Motivo de rechazo</span>
+            <span class="note-reject-body">{{ reason_text }}</span>
+        </span>
     {%- else -%}
-        <span class="note-text">{{ line }}</span>
+        <span class="note-text">{{ body }}</span>
     {%- endif -%}
 {%- endmacro %}
 
@@ -24,6 +33,13 @@
 <div class="pause-banner" role="status">
     <strong>⏸ ORDEN EN PAUSA</strong>
     <span>El sistema NO manda ninguna petición al proveedor con esta orden (ni reintentos automáticos ni "Aprobar"). Corrige lo que haga falta (por ejemplo el ID del jugador) y toca <strong>▶ Reanudar</strong>. Mientras tanto puedes rechazarla o marcarla como entregada a mano.</span>
+</div>
+{% endif %}
+
+{% if order.status == 'rejected' %}
+<div class="rejected-reason-banner" role="status">
+    <strong>⛔ ORDEN RECHAZADA</strong>
+    <span>Motivo enviado al cliente: <strong class="rejected-reason-text">{{ order.reject_reason or 'Sin motivo específico (mensaje general).' }}</strong></span>
 </div>
 {% endif %}
 
@@ -731,6 +747,7 @@
     <h3 style="margin-bottom:16px">Acciones</h3>
     <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
         <form method="POST" action="{{ url_for('admin_bp.order_approve', order_id=order.id) }}" class="approve-form" enctype="multipart/form-data" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+            <input type="hidden" name="admin_note" id="approveAdminNote" value="">
             {% if can_send_delivery_proof %}
             <label class="file-attach-btn file-attach-btn-lg" for="delivery_proof" title="Adjuntar comprobante para el correo (opcional)">📎</label>
             <input id="delivery_proof" name="delivery_proof" type="file" accept="image/*" class="file-attach-input">
@@ -807,6 +824,12 @@
     <div class="modal-box">
         <h3>¿Aprobar esta orden?</h3>
         <p class="form-hint" style="margin-top:10px">Se va a procesar la recarga. Verifica que le diste al botón correcto antes de continuar.</p>
+        <div class="form-group" style="margin-top:14px">
+            <label for="approveNoteText">Nota interna (opcional)</label>
+            {{ reason_presets(approve_notes, '#approveNoteText', 'approve', 'Escribir nota') }}
+            <textarea id="approveNoteText" rows="2" placeholder="Toca una nota rápida o escribe una nota para la orden..."></textarea>
+            <small class="form-hint" style="display:block;margin-top:6px;">Queda en las notas internas de la orden; el cliente no la ve.</small>
+        </div>
         <div class="modal-actions" style="margin-top:16px">
             <button type="button" onclick="document.getElementById('approveModal').style.display='none'" class="btn-secondary">Cancelar</button>
             <button type="button" class="btn-primary" id="approveModalConfirmBtn">✓ Sí, aprobar</button>
@@ -845,10 +868,14 @@
 <div class="modal-overlay" id="rejectModal" style="display:none">
     <div class="modal-box">
         <h3>Rechazar Orden</h3>
-        <form method="POST" action="{{ url_for('admin_bp.order_reject', order_id=order.id) }}">
+        <form method="POST" action="{{ url_for('admin_bp.order_reject', order_id=order.id) }}" id="rejectOrderForm">
             <div class="form-group" style="margin-top:16px">
-                <label>Motivo (opcional)</label>
-                <textarea name="notes" rows="3" placeholder="Ej: Pago no verificado..."></textarea>
+                <label for="rejectNotes">Motivo del rechazo (se muestra al cliente)</label>
+                {{ reason_presets(reject_reasons, '#rejectNotes', 'reject', 'Otro motivo (escribir)') }}
+                <textarea name="notes" id="rejectNotes" rows="3" placeholder="Toca un motivo arriba o escribe uno..."></textarea>
+                <small class="form-hint" style="display:block;margin-top:6px;">
+                    El motivo queda en las notas de la orden y le llega al cliente en la página, el correo y la campanita.
+                </small>
             </div>
             <div class="modal-actions">
                 <button type="button" onclick="document.getElementById('rejectModal').style.display='none'" class="btn-secondary">Cancelar</button>
@@ -1091,6 +1118,9 @@
     var confirmBtn = document.getElementById('approveModalConfirmBtn');
     if (!confirmBtn) return;
     confirmBtn.addEventListener('click', function () {
+        var noteField = document.getElementById('approveNoteText');
+        var noteHidden = document.getElementById('approveAdminNote');
+        if (noteField && noteHidden) noteHidden.value = (noteField.value || '').trim();
         var form = document.querySelector('.approve-form');
         if (form) form.requestSubmit();
     });

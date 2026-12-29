@@ -97,9 +97,12 @@ def order_status_item(order):
         return item('completed', 'success', '¡Tu recarga está lista! 🎉',
                     f'Tu orden #{number} ({what}) se completó. Si no la ves en el juego, reinícialo.', order.updated_at)
     if order.status == 'rejected':
-        return item('rejected', 'danger', 'Tu orden fue rechazada',
-                    f'Tu orden #{number} ({what}) no se pudo procesar. Escríbenos por soporte si crees que es un error.',
-                    order.updated_at)
+        reason = (order.reject_reason or '').strip()
+        body = f'Tu orden #{number} ({what}) no se pudo procesar.'
+        body += f' Motivo: {reason}' if reason else ' Escríbenos por soporte si crees que es un error.'
+        rejected = item('rejected', 'danger', 'Tu orden fue rechazada', body, order.updated_at)
+        rejected['reject_reason'] = reason
+        return rejected
     if order.status == 'refunded':
         return item('refunded', 'info', 'Te devolvimos tu dinero 💸',
                     f'Tu orden #{number} ({what}) fue devuelta. Abre tu orden para ver el comprobante de la devolución.',
@@ -223,6 +226,7 @@ def build_feed(raw_order_numbers, support_token=''):
             'id': entry['id'], 'kind': entry['kind'], 'level': entry['level'], 'title': entry['title'],
             'body': entry['body'], 'url': entry['url'], 'order_number': entry['order_number'],
             'order_state': entry.get('order_state', ''), 'missing_amount': entry.get('missing_amount', ''),
+            'reject_reason': entry.get('reject_reason', ''),
             'action_label': entry.get('action_label', ''), 'at': _iso(entry['moment']),
         })
     return feed

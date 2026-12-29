@@ -918,7 +918,9 @@
         {% if st == 'rejected' %}
         <div class="nx-reject-note">
             {# Solo el motivo que escribió el admin al rechazar; las notas internas (Pabilo, proveedores, costos) nunca se muestran. #}
-            Tu orden fue rechazada. {{ order.reject_reason or 'Contacta a soporte si crees que es un error.' }}
+            <span class="nx-reject-label">Motivo del rechazo</span>
+            <strong class="nx-reject-reason">{{ order.reject_reason or 'No se especificó un motivo. Escríbenos por soporte para revisarlo.' }}</strong>
+            <span class="nx-reject-help">Tu orden fue rechazada. Si crees que es un error, escríbenos por soporte con tu número de orden.</span>
         </div>
         {% endif %}
 

@@ -1,4 +1,5 @@
 {% extends 'admin/base.html' %}
+{% from 'admin/_order_reason_presets.html' import reason_presets with context %}
 {% block title %}Órdenes{% endblock %}
 {% block page_title %}Órdenes{% endblock %}
 
@@ -304,8 +305,15 @@
             <input type="hidden" name="bulk_action" id="bulkActionType" value="">
             <div id="bulkActionIds"></div>
             <div class="form-group" id="bulkActionNotesGroup" hidden>
-                <label for="bulkActionNotes">Motivo (opcional, se muestra al cliente)</label>
-                <textarea name="notes" id="bulkActionNotes" rows="3" placeholder="Ej: Pago no verificado, referencia incorrecta..."></textarea>
+                <label for="bulkActionNotes" id="bulkActionNotesLabel">Motivo (opcional, se muestra al cliente)</label>
+                <div id="bulkRejectPresets">
+                    {{ reason_presets(reject_reasons, '#bulkActionNotes', 'reject', 'Otro motivo (escribir)') }}
+                </div>
+                <div id="bulkApprovePresets" hidden>
+                    {{ reason_presets(approve_notes, '#bulkActionNotes', 'approve', 'Escribir nota') }}
+                </div>
+                <textarea name="notes" id="bulkActionNotes" rows="3" placeholder="Toca un motivo arriba o escribe uno..."></textarea>
+                <small class="form-hint" id="bulkActionNotesHelp" style="display:block;margin-top:6px;"></small>
             </div>
             <div class="modal-actions">
                 <button type="button" onclick="closeBulkActionModal()" class="btn-sm btn-secondary">Cancelar</button>
@@ -320,9 +328,13 @@
     <div class="modal-box">
         <h3>Rechazar Orden</h3>
         <form method="POST" id="rejectForm">
-            <div class="form-group">
-                <label>Motivo (opcional)</label>
-                <textarea name="notes" rows="3" placeholder="Ej: Pago no verificado, referencia incorrecta..."></textarea>
+            <div class="form-group" style="margin-top:16px">
+                <label for="rejectNotes">Motivo del rechazo (se muestra al cliente)</label>
+                {{ reason_presets(reject_reasons, '#rejectNotes', 'reject', 'Otro motivo (escribir)') }}
+                <textarea name="notes" id="rejectNotes" rows="3" placeholder="Toca un motivo arriba o escribe uno..."></textarea>
+                <small class="form-hint" style="display:block;margin-top:6px;">
+                    El motivo queda en las notas de la orden y le llega al cliente en la página, el correo y la campanita.
+                </small>
             </div>
             <div class="modal-actions">
                 <button type="button" onclick="closeRejectModal()" class="btn-secondary">Cancelar</button>
@@ -392,8 +404,17 @@
 // un archivo ahora vive en base.html (aplica a todo el panel, no solo aquí).
 
 function openRejectModal(orderId) {
+    var modal = document.getElementById('rejectModal');
+    var notes = document.getElementById('rejectNotes');
+    if (notes) notes.value = '';
+    if (modal) {
+        modal.querySelectorAll('.reason-chip.is-selected').forEach(function (chip) {
+            chip.classList.remove('is-selected');
+            chip.setAttribute('aria-pressed', 'false');
+        });
+        modal.style.display = 'flex';
+    }
     document.getElementById('rejectForm').action = '/admin/orders/' + orderId + '/reject';
-    document.getElementById('rejectModal').style.display = 'flex';
 }
 function closeRejectModal() {
     document.getElementById('rejectModal').style.display = 'none';
@@ -424,6 +445,10 @@ function closeRejectModal() {
     var textEl = document.getElementById('bulkActionText');
     var notesGroup = document.getElementById('bulkActionNotesGroup');
     var notesInput = document.getElementById('bulkActionNotes');
+    var notesLabel = document.getElementById('bulkActionNotesLabel');
+    var notesHelp = document.getElementById('bulkActionNotesHelp');
+    var rejectPresets = document.getElementById('bulkRejectPresets');
+    var approvePresets = document.getElementById('bulkApprovePresets');
     var confirmBtn = document.getElementById('bulkActionConfirm');
     if (!bar || !modal || !form || !idsBox || !actionInput || !confirmBtn) return;
 
@@ -543,18 +568,38 @@ function closeRejectModal() {
             idsBox.appendChild(input);
         });
 
+        if (notesInput) notesInput.value = '';
+        modal.querySelectorAll('.reason-chip.is-selected').forEach(function (chip) {
+            chip.classList.remove('is-selected');
+            chip.setAttribute('aria-pressed', 'false');
+        });
+
         if (action === 'approve') {
             titleEl.textContent = 'Aprobar ' + count + (count === 1 ? ' orden' : ' órdenes');
             textEl.textContent = 'Se aprobarán las órdenes seleccionadas (máximo 10 por lote). Las que estén en pausa o ya no estén pendientes se omitirán.';
-            notesGroup.hidden = true;
-            if (notesInput) { notesInput.value = ''; notesInput.disabled = true; }
+            notesGroup.hidden = false;
+            if (notesLabel) notesLabel.textContent = 'Nota interna (opcional)';
+            if (notesHelp) notesHelp.textContent = 'Queda en las notas internas de las órdenes aprobadas; el cliente no la ve.';
+            if (notesInput) {
+                notesInput.disabled = false;
+                notesInput.placeholder = 'Toca una nota rápida o escribe una nota...';
+            }
+            if (rejectPresets) rejectPresets.hidden = true;
+            if (approvePresets) approvePresets.hidden = false;
             confirmBtn.className = 'btn-sm btn-success';
             confirmBtn.textContent = 'Aprobar';
         } else {
             titleEl.textContent = 'Rechazar ' + count + (count === 1 ? ' orden' : ' órdenes');
             textEl.textContent = 'Se rechazarán las órdenes seleccionadas. El motivo se mostrará al cliente y esta acción no se puede deshacer.';
             notesGroup.hidden = false;
-            if (notesInput) notesInput.disabled = false;
+            if (notesLabel) notesLabel.textContent = 'Motivo del rechazo (se muestra al cliente)';
+            if (notesHelp) notesHelp.textContent = 'El motivo queda en las notas de la orden y le llega al cliente en la página, el correo y la campanita.';
+            if (notesInput) {
+                notesInput.disabled = false;
+                notesInput.placeholder = 'Toca un motivo arriba o escribe uno...';
+            }
+            if (rejectPresets) rejectPresets.hidden = false;
+            if (approvePresets) approvePresets.hidden = true;
             confirmBtn.className = 'btn-sm btn-danger-solid';
             confirmBtn.textContent = 'Rechazar';
         }

@@ -76,6 +76,11 @@
             item.order_state === 'incomplete' || /-incomplete$/.test(String(item.id || ''))
         );
     }
+    function isRejectedItem(item) {
+        return item && item.kind === 'order' && (
+            item.order_state === 'rejected' || /-rejected$/.test(String(item.id || ''))
+        );
+    }
     function statusOf(item) {
         if (item.kind !== 'order') return 'neutral';
         if (isIncompleteItem(item)) return 'incomplete';
@@ -128,7 +133,9 @@
             var href = safeHref(item.url);
             var row = document.createElement('li');
             var box = document.createElement(href ? 'a' : 'div');
-            box.className = 'notif-item lvl-' + item.level + ' st-' + statusOf(item) + (unreadIds[item.id] ? ' is-unread' : '');
+            box.className = 'notif-item lvl-' + item.level + ' st-' + statusOf(item) +
+                (isRejectedItem(item) ? ' is-rejected' : '') +
+                (unreadIds[item.id] ? ' is-unread' : '');
             if (href) {
                 box.href = href;
                 if (/^https?:/i.test(href)) { box.target = '_blank'; box.rel = 'noopener noreferrer'; }
@@ -153,6 +160,22 @@
                 var tail = document.createElement('span');
                 tail.textContent = 'Toca aquí para subir el pago restante y completarla.';
                 body.append(intro, amount, tail);
+            } else if (isRejectedItem(item) && item.reject_reason) {
+                body.className += ' notif-body-rejected';
+                var introRejected = document.createElement('span');
+                introRejected.textContent = 'Tu orden #' + (item.order_number || '') + ' no se pudo procesar.';
+                var reasonBox = document.createElement('span');
+                reasonBox.className = 'notif-reject-reason';
+                var reasonLabel = document.createElement('span');
+                reasonLabel.className = 'notif-reject-label';
+                reasonLabel.textContent = 'Motivo del rechazo';
+                var reasonText = document.createElement('strong');
+                reasonText.className = 'notif-reject-text';
+                reasonText.textContent = item.reject_reason;
+                reasonBox.append(reasonLabel, reasonText);
+                var tailRejected = document.createElement('span');
+                tailRejected.textContent = 'Toca aquí para ver tu orden.';
+                body.append(introRejected, reasonBox, tailRejected);
             } else {
                 body.textContent = item.body;
             }

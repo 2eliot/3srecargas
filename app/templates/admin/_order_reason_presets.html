@@ -1,0 +1,14 @@
+{% macro reason_presets(presets, target='', kind='reject', manual_label='Otro motivo (escribir)') %}
+<div class="reason-presets" data-reason-presets data-reason-target="{{ target }}" data-reason-kind="{{ kind }}">
+    {% for preset in presets %}
+    <button type="button" class="reason-chip" data-reason-key="{{ preset.key }}" data-reason-text="{{ preset.text|e }}" title="{{ preset.text }}">
+        <span class="reason-chip-icon" aria-hidden="true">{{ preset.icon }}</span>
+        <span class="reason-chip-label">{{ preset.label }}</span>
+    </button>
+    {% endfor %}
+    <button type="button" class="reason-chip reason-chip-manual" data-reason-manual>
+        <span class="reason-chip-icon" aria-hidden="true">✍️</span>
+        <span class="reason-chip-label">{{ manual_label }}</span>
+    </button>
+</div>
+{% endmacro %}

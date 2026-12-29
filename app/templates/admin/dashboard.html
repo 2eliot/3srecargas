@@ -1,4 +1,5 @@
 {% extends 'admin/base.html' %}
+{% from 'admin/_order_reason_presets.html' import reason_presets with context %}
 {% block title %}Dashboard{% endblock %}
 {% block page_title %}Dashboard{% endblock %}
 
@@ -124,9 +125,13 @@
     <div class="modal-box">
         <h3>Rechazar Orden</h3>
         <form method="POST" id="rejectForm">
-            <div class="form-group">
-                <label>Motivo (opcional)</label>
-                <textarea name="notes" rows="3" placeholder="Motivo del rechazo..."></textarea>
+            <div class="form-group" style="margin-top:16px">
+                <label for="rejectNotes">Motivo del rechazo (se muestra al cliente)</label>
+                {{ reason_presets(reject_reasons, '#rejectNotes', 'reject', 'Otro motivo (escribir)') }}
+                <textarea name="notes" id="rejectNotes" rows="3" placeholder="Toca un motivo arriba o escribe uno..."></textarea>
+                <small class="form-hint" style="display:block;margin-top:6px;">
+                    El motivo queda en las notas de la orden y le llega al cliente en la página, el correo y la campanita.
+                </small>
             </div>
             <div class="modal-actions">
                 <button type="button" onclick="closeRejectModal()" class="btn-secondary">Cancelar</button>
@@ -153,8 +158,17 @@
 {% block extra_js %}
 <script>
 function openRejectModal(orderId) {
+    var modal = document.getElementById('rejectModal');
+    var notes = document.getElementById('rejectNotes');
+    if (notes) notes.value = '';
+    if (modal) {
+        modal.querySelectorAll('.reason-chip.is-selected').forEach(function (chip) {
+            chip.classList.remove('is-selected');
+            chip.setAttribute('aria-pressed', 'false');
+        });
+        modal.style.display = 'flex';
+    }
     document.getElementById('rejectForm').action = '/admin/orders/' + orderId + '/reject';
-    document.getElementById('rejectModal').style.display = 'flex';
 }
 function closeRejectModal() {
     document.getElementById('rejectModal').style.display = 'none';

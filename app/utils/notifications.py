@@ -136,14 +136,23 @@ def notify_order_completed(order, package, game, pin_code=None):
 def notify_order_rejected(order, package, game, reason=''):
     """Avisa al cliente (correo + push) cuando la orden es rechazada."""
     app = _app()
+    reason_text = (reason or getattr(order, 'reject_reason', '') or '').strip()
     if order.email:
-        subject, html, text = build_order_rejected_email(order, package, game, reason)
+        subject, html, text = build_order_rejected_email(order, package, game, reason_text)
         send_email_async(app, order.email, subject, html, text)
 
+    game_name = game.name if game else 'tu recarga'
+    push_body = f'Tu orden #{order.order_number} de {game_name} fue rechazada.'
+    if reason_text:
+        push_body += f' Motivo: {reason_text}'
+    else:
+        push_body += ' Contáctanos si crees que es un error.'
+    if len(push_body) > 220:
+        push_body = push_body[:217].rstrip() + '…'
     send_push_to_order_subscribers_async(
         app, order.id,
-        'Hubo un problema con tu orden',
-        f'Tu orden #{order.order_number} de {game.name} fue rechazada. Contáctanos si crees que es un error.',
+        'Tu orden fue rechazada',
+        push_body,
         url=_order_status_url(order),
     )
 

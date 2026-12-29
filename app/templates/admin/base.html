@@ -765,6 +765,67 @@ document.addEventListener('change', function (evt) {
     }, 60000);
 })();
 </script>
+<script>
+/* Motivos/notas predefinidas de los modales de aprobar y rechazar órdenes. */
+(function () {
+    'use strict';
+
+    function presetField(wrap) {
+        var selector = wrap.getAttribute('data-reason-target') || '';
+        var scope = wrap.closest('.modal-box') || wrap.closest('form') || document;
+        if (selector) {
+            try { return scope.querySelector(selector); } catch (e) { /* selector inválido */ }
+        }
+        var form = wrap.closest('form');
+        return (form && form.querySelector('textarea[name="notes"]')) || scope.querySelector('textarea[name="notes"]');
+    }
+
+    function paintChips(wrap, selectedChip) {
+        wrap.querySelectorAll('.reason-chip').forEach(function (chip) {
+            var on = !!selectedChip && chip === selectedChip;
+            chip.classList.toggle('is-selected', on);
+            chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+    }
+
+    document.addEventListener('click', function (event) {
+        var chip = event.target && event.target.closest ? event.target.closest('.reason-chip') : null;
+        if (!chip) return;
+        var wrap = chip.closest('[data-reason-presets]');
+        if (!wrap) return;
+        event.preventDefault();
+        var field = presetField(wrap);
+        if (!field) return;
+        if (chip.hasAttribute('data-reason-manual')) {
+            paintChips(wrap, null);
+            field.value = '';
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+            field.focus();
+            return;
+        }
+        var text = chip.getAttribute('data-reason-text') || '';
+        field.value = text;
+        paintChips(wrap, chip);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        field.focus();
+    });
+
+    document.addEventListener('input', function (event) {
+        var field = event.target;
+        if (!field || field.tagName !== 'TEXTAREA') return;
+        var scope = field.closest('.modal-box') || field.closest('form') || document;
+        scope.querySelectorAll('[data-reason-presets]').forEach(function (wrap) {
+            if (wrap.closest('[hidden]')) return;
+            if (presetField(wrap) !== field) return;
+            var matched = null;
+            wrap.querySelectorAll('.reason-chip[data-reason-text]').forEach(function (chip) {
+                if (chip.getAttribute('data-reason-text') === field.value) matched = chip;
+            });
+            paintChips(wrap, matched);
+        });
+    });
+})();
+</script>
 {% block extra_js %}{% endblock %}
 </body>
 </html>

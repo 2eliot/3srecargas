@@ -4153,15 +4153,46 @@ a.rk-pod-avatar:focus-visible, a.rk-row-avatar:focus-visible { outline: 2px soli
 
 /* Notas de rechazo */
 .nx-reject-note {
-    border-radius: 12px;
-    border: 1px solid rgba(244,63,94,.4);
-    background: rgba(244,63,94,.08);
-    padding: 12px;
+    border-radius: 14px;
+    border: 1px solid rgba(244,63,94,.55);
+    background: linear-gradient(135deg, rgba(244,63,94,.16), rgba(127,29,29,.12));
+    box-shadow: 0 0 18px rgba(244,63,94,.18), inset 0 1px 1px rgba(255,255,255,.08);
+    padding: 13px 14px;
     font-size: 12px;
     color: #fda4af;
     line-height: 1.5;
     font-family: var(--nx-font-sans);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    animation: nx-reject-note-glow 2.4s ease-in-out infinite;
 }
+@keyframes nx-reject-note-glow {
+    0%, 100% { border-color: rgba(244,63,94,.5); box-shadow: 0 0 12px rgba(244,63,94,.14), inset 0 1px 1px rgba(255,255,255,.06); }
+    50% { border-color: rgba(251,113,133,.9); box-shadow: 0 0 24px rgba(244,63,94,.34), inset 0 1px 1px rgba(255,255,255,.14); }
+}
+.nx-reject-label {
+    font-size: 10px;
+    font-weight: 900;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: #fecdd3;
+}
+.nx-reject-reason {
+    display: block;
+    padding: 9px 11px;
+    border-radius: 10px;
+    border: 1px solid rgba(251,113,133,.6);
+    background: linear-gradient(135deg, rgba(220,38,38,.28), rgba(127,29,29,.22));
+    color: #fff;
+    font-size: 14px;
+    font-weight: 800;
+    line-height: 1.4;
+    text-shadow: 0 0 10px rgba(255,90,90,.4);
+    overflow-wrap: anywhere;
+}
+.nx-reject-help { font-size: 11.5px; color: #fda4af; line-height: 1.45; }
+@media (prefers-reduced-motion: reduce) { .nx-reject-note { animation: none; } }
 
 /* Devolución del dinero de la orden (utils/order_refunds.py): tarjeta que ve el cliente en su orden. */
 .nx-refund-card {
@@ -5332,6 +5363,75 @@ a.notif-item:active { background: linear-gradient(135deg, rgba(255,255,255,.1), 
     .notif-item.st-incomplete .notif-icon,
     .notif-incomplete-amount,
     .notif-item.st-incomplete .notif-go { animation: none; }
+}
+/* Orden rechazada: tarjeta roja con el motivo destacado (el mismo que se muestra en la orden y el correo) */
+.notif-item.is-rejected {
+    background: linear-gradient(135deg, rgba(185,28,28,.26), rgba(69,10,10,.42) 58%, rgba(14,3,3,.92));
+    border-color: rgba(248,113,113,.78);
+    box-shadow: 0 0 16px rgba(239,68,68,.38), inset 0 0 16px rgba(239,68,68,.16), inset 3px 0 0 #ef4444;
+    animation: nx-rejected-card 2.4s ease-in-out infinite;
+}
+@keyframes nx-rejected-card {
+    0%, 100% { border-color: rgba(248,113,113,.68); box-shadow: 0 0 12px rgba(239,68,68,.32), inset 0 0 12px rgba(239,68,68,.14), inset 3px 0 0 #ef4444; }
+    50% { border-color: rgba(252,165,165,.95); box-shadow: 0 0 22px rgba(239,68,68,.62), inset 0 0 20px rgba(239,68,68,.24), inset 3px 0 0 #f87171; }
+}
+.notif-item.is-rejected .notif-icon {
+    animation: nx-rejected-icon 2.4s ease-in-out infinite;
+}
+@keyframes nx-rejected-icon {
+    0%, 100% { transform: scale(1) rotate(0deg); }
+    45% { transform: scale(1.08) rotate(-5deg); }
+    55% { transform: scale(1.08) rotate(5deg); }
+}
+.notif-body.notif-body-rejected {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 700;
+    line-height: 1.4;
+}
+.notif-reject-reason {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 11px;
+    border: 1px solid rgba(252,165,165,.72);
+    background: linear-gradient(135deg, rgba(220,38,38,.34), rgba(127,29,29,.28));
+    box-shadow: inset 0 1px 1px rgba(255,255,255,.14), 0 0 14px rgba(239,68,68,.3);
+    animation: nx-rejected-reason 2s ease-in-out infinite;
+}
+@keyframes nx-rejected-reason {
+    0%, 100% { box-shadow: inset 0 1px 1px rgba(255,255,255,.12), 0 0 10px rgba(239,68,68,.24); }
+    50% { box-shadow: inset 0 1px 1px rgba(255,255,255,.22), 0 0 20px rgba(239,68,68,.52); }
+}
+.notif-reject-label {
+    font-size: 9.5px;
+    font-weight: 900;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: #fecaca;
+}
+.notif-reject-text {
+    font-size: 13.5px;
+    font-weight: 800;
+    line-height: 1.35;
+    color: #fff;
+    text-shadow: 0 0 8px rgba(255,90,90,.5);
+    overflow-wrap: anywhere;
+}
+.notif-item.is-rejected .notif-go {
+    background: rgba(239,68,68,.22);
+    border-color: rgba(252,165,165,.72);
+}
+@media (prefers-reduced-motion: reduce) {
+    .notif-item.is-rejected,
+    .notif-item.is-rejected .notif-icon,
+    .notif-reject-reason { animation: none; }
 }
 /* Cuadrito del ícono de cristal: del color del proceso (amarillo / verde / rojo); las novedades y mensajes del equipo
    van en negro y blanco, igual que en el menú lateral */

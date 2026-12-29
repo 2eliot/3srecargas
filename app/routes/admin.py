@@ -100,6 +100,7 @@ from ..utils.order_refunds import (
     REFUND_REASONS, format_refund_amount, order_refund_total, refund_for_order, refund_order, refund_payment_warning,
 )
 from ..utils.order_states import REFUNDABLE_STATUSES
+from ..utils.order_reasons import APPROVE_NOTES, REJECT_REASONS, rejection_note_text
 from ..utils.order_processing import (
     PROVIDER_LABELS, approve_order, delivery_reset_blocker, force_approve_order_manually,
     get_order_backup_provider, get_order_effective_provider, get_revendedores_env,
@@ -2521,6 +2522,7 @@ def order_approve(order_id):
     redirect_target = request.referrer or url_for('admin_bp.orders')
     delivery_proof_path = None
     delivery_proof_file = request.files.get('delivery_proof')
+    admin_note = (request.form.get('admin_note') or '').strip()[:1000]
 
     try:
         if delivery_proof_file and delivery_proof_file.filename:
@@ -2541,6 +2543,12 @@ def order_approve(order_id):
                 db.session.commit()
             else:
                 delete_uploaded_file(delivery_proof_path)
+        if result.get('ok') and admin_note:
+            existing_notes = order.notes or ''
+            if admin_note not in existing_notes:
+                order.notes = (existing_notes + '\n' + admin_note).strip()
+                order.updated_at = datetime.utcnow()
+                db.session.commit()
         flash(result['message'], result['category'])
         return redirect(redirect_target)
     except Exception:
@@ -2693,12 +2701,14 @@ def order_reject(order_id):
         return redirect(url_for('admin_bp.order_detail', order_id=order.id))
     notes = request.form.get('notes', '').strip()[:1000]
     order.status = 'rejected'
-    # Lo que escribe el admin es lo ÚNICO que ve el cliente (página de la orden y correo); vacío = mensaje general.
+    # Lo que escribe el admin (o el motivo predefinido) es lo ÚNICO que ve el cliente
+    # (página de la orden, correo y campanita); vacío = mensaje general.
     order.reject_reason = notes or None
     order.rejected_at = datetime.utcnow()
-    if notes:
+    reject_note = rejection_note_text(notes)
+    if reject_note:
         existing_notes = order.notes or ''
-        order.notes = (existing_notes + '\n' + notes).strip()
+        order.notes = (existing_notes + '\n' + reject_note).strip()
     order.updated_at = datetime.utcnow()
     db.session.commit()
     try:
@@ -2798,6 +2808,12 @@ def orders_bulk():
                 failed.append(f'#{order.order_number} error interno')
                 continue
             if result.get('ok'):
+                if notes:
+                    existing_notes = order.notes or ''
+                    if notes not in existing_notes:
+                        order.notes = (existing_notes + '\n' + notes).strip()
+                        order.updated_at = datetime.utcnow()
+                        db.session.commit()
                 done += 1
             else:
                 skipped.append(f"#{order.order_number}: {result.get('message') or 'no se pudo aprobar'}")
@@ -2808,9 +2824,10 @@ def orders_bulk():
             order.status = 'rejected'
             order.reject_reason = notes or None
             order.rejected_at = datetime.utcnow()
-            if notes:
+            reject_note = rejection_note_text(notes)
+            if reject_note:
                 existing_notes = order.notes or ''
-                order.notes = (existing_notes + '\n' + notes).strip()
+                order.notes = (existing_notes + '\n' + reject_note).strip()
             order.updated_at = datetime.utcnow()
             db.session.commit()
             done += 1
@@ -4135,6 +4152,14 @@ def _inject_maintenance_state():
             'maintenance_manual_on': False,
             'maintenance_schedule': {'configured': False, 'active': False, 'label': 'Sin programar'},
         }
+
+
+@admin_bp.app_context_processor
+def _inject_order_reason_presets():
+    """Mensajes predefinidos en los modales de aprobar/rechazar órdenes."""
+    if not _in_admin_area():
+        return {}
+    return {'reject_reasons': REJECT_REASONS, 'approve_notes': APPROVE_NOTES}
 
 
 @admin_bp.route('/discount-codes/add', methods=['POST'])
