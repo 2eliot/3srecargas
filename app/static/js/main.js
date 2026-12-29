@@ -2687,9 +2687,13 @@ window.nxDebug = function () {};
         if (hidden) hidden.value = nick || '';
         if (!el) return;
         if (!nick) return;
-        el.style.color = '#22c55e';
+        el.style.color = '#ffffff';
         el.textContent = '';
-        el.appendChild(document.createTextNode('Nick: '));
+        var nickLabelEl = document.createElement('span');
+        nickLabelEl.className = 'nx-player-nick-label';
+        nickLabelEl.textContent = 'Nick:';
+        el.appendChild(nickLabelEl);
+        el.appendChild(document.createTextNode(' '));
         var nickNameEl = document.createElement('span');
         nickNameEl.className = 'nx-player-nick-gold';
         nickNameEl.textContent = nick;
@@ -2903,6 +2907,15 @@ window.nxDebug = function () {};
     function getPlayerInputRequiredMessage(game) {
         if (getPlayerInputType(game) === 'email') return 'Por favor ingresa tu correo electrónico.';
         return 'Por favor ingresa tu ' + getPlayerFieldLabel(game) + '.';
+    }
+
+    function updatePlayerHintVisibility() {
+        var playerHint = document.getElementById('playerHint');
+        var input = document.getElementById('playerId');
+        if (!playerHint || !input) return;
+        var isNumericGame = !!(currentGame && getPlayerInputType(currentGame) === 'numeric');
+        var hasId = !!(String(input.value || '').trim());
+        playerHint.style.display = (isNumericGame && hasId) ? 'none' : '';
     }
 
     // La zona (Zone ID / Servidor) es OBLIGATORIA en los juegos que la piden: sin ella el proveedor no puede recargar y la orden se queda trabada.
@@ -3126,6 +3139,7 @@ window.nxDebug = function () {};
     document.addEventListener('input', function (evt) {
         var cleaner = liveCleanerFor(evt.target);
         if (cleaner) cleanLive(evt.target, cleaner);
+        if (evt.target && evt.target.id === 'playerId') updatePlayerHintVisibility();
     });
 
     function updateVerifyUI(game) {
@@ -3285,6 +3299,7 @@ window.nxDebug = function () {};
 
         updateVerifyUI(game);
         renderRecentPlayers(game);
+        updatePlayerHintVisibility();
     }
 
     /* ── Select Package & bind form ───────────────────────── */
