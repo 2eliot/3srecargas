@@ -210,9 +210,17 @@
         var link = event.target.closest ? event.target.closest('a.notif-item') : null;
         if (!link) return;
         var target = new URL(link.href, window.location.href);
-        if (target.origin === window.location.origin && target.pathname === window.location.pathname && !target.hash) {
+        if (target.origin === window.location.origin && target.pathname === window.location.pathname) {
             event.preventDefault();
             closePanel(false);
+            if (target.hash) {
+                var anchor = document.getElementById(target.hash.slice(1));
+                if (anchor) {
+                    try { window.history.replaceState(null, '', target.pathname + target.search + target.hash); } catch (e) {}
+                    try { anchor.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) { anchor.scrollIntoView(); }
+                    return;
+                }
+            }
             window.scrollTo({ top: 0, behavior: 'smooth' });
         }
     });

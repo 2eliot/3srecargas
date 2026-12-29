@@ -961,7 +961,7 @@
              página después de completarse (deja de cumplir esta condición). -->
         {% if order.status == 'pending' and order.awaiting_payment_completion %}
         <div class="nx-manual-wa" id="completePaymentCard" style="border-color:rgba(245,158,11,.5);background:linear-gradient(135deg, rgba(245,158,11,.12), rgba(5,5,8,.6))">
-            <h3>⚠ Te falta completar el pago</h3>
+            <h3 id="completar-pago" style="scroll-margin-top:14px;">⚠ Te falta completar el pago</h3>
             <p id="completePaymentMissing">
                 {% if missing_amount_bs %}Detectamos tu pago pero está incompleto. Te falta <strong>Bs {{ "%.2f"|format(missing_amount_bs) }}</strong> para que tu orden se procese automáticamente.
                 {% else %}Detectamos tu pago pero está incompleto. Completa el monto restante para que tu orden se procese automáticamente.{% endif %}

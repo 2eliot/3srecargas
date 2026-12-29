@@ -106,10 +106,13 @@ def order_status_item(order):
                     order.updated_at)
     if order.awaiting_payment_completion:
         missing = _missing_bs(order)
-        body = (f'A tu orden #{number} le faltan Bs {missing}. Entra a tu orden y sube el pago restante para completarla.'
-                if missing else f'El pago de tu orden #{number} llegó incompleto. Entra a tu orden y sube el pago restante.')
-        return item('incomplete', 'warning', 'Tu pago está incompleto', body,
-                    order.payment_last_verification_at or order.updated_at)
+        body = (f'A tu orden #{number} le faltan Bs {missing}. Toca aquí para subir el pago restante y completarla.'
+                if missing else f'El pago de tu orden #{number} llegó incompleto. Toca aquí para subir el pago restante.')
+        incomplete = item('incomplete', 'warning', 'Tu pago está incompleto', body,
+                          order.payment_last_verification_at or order.updated_at)
+        incomplete['url'] = f'/order/{number}#completar-pago'
+        incomplete['action_label'] = 'Completar pago ›'
+        return incomplete
     if order.status == 'approved' or order.payment_verified_at:
         return item('processing', 'info', 'Tu recarga está en proceso',
                     f'Ya confirmamos el pago de tu orden #{number} ({what}). Estamos haciendo la recarga; te avisamos cuando esté lista.',
