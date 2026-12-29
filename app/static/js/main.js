@@ -2397,6 +2397,140 @@ window.nxDebug = function () {};
         try { localStorage.setItem(verifyCacheKey(uid), (nick || '').toString()); } catch (_) {}
     }
 
+    /* ── Últimos ID usados por la persona (3 por juego, con ID y nombre) ── */
+    var RECENT_PLAYERS_STORAGE_KEY = 'store:recent-players:v1';
+    var RECENT_PLAYERS_LIMIT = 3;
+
+    function _recentPlayersStoreRead() {
+        try {
+            var raw = localStorage.getItem(RECENT_PLAYERS_STORAGE_KEY);
+            var parsed = raw ? JSON.parse(raw) : {};
+            return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+        } catch (_) { return {}; }
+    }
+    function _recentPlayersStoreWrite(all) {
+        try { localStorage.setItem(RECENT_PLAYERS_STORAGE_KEY, JSON.stringify(all)); } catch (_) {}
+    }
+    function _cleanRecentPlayerEntry(raw) {
+        if (!raw || typeof raw !== 'object') return null;
+        var id = String(raw.id == null ? '' : raw.id).trim();
+        if (!id) return null;
+        return {
+            id: id,
+            name: String(raw.name == null ? '' : raw.name).trim(),
+            zone: String(raw.zone == null ? '' : raw.zone).trim(),
+            at: Number(raw.at) || 0
+        };
+    }
+    function getCurrentZoneValue() {
+        var zoneInput = document.getElementById('zoneId');
+        return zoneInput ? String(zoneInput.value || '').trim() : '';
+    }
+    function getRecentPlayersForGame(gameId) {
+        if (!gameId) return [];
+        var key = String(gameId);
+        var merged = {};
+        function add(raw) {
+            var e = _cleanRecentPlayerEntry(raw);
+            if (!e) return;
+            var cur = merged[e.id];
+            if (!cur) { merged[e.id] = e; return; }
+            if (e.name && (!cur.name || e.at >= cur.at)) cur.name = e.name;
+            if (e.zone && (!cur.zone || e.at >= cur.at)) cur.zone = e.zone;
+            if (e.at > cur.at) cur.at = e.at;
+        }
+        var remote = (window.RECENT_PLAYER_IDS && window.RECENT_PLAYER_IDS[key]) || [];
+        if (Object.prototype.toString.call(remote) === '[object Array]') remote.forEach(add);
+        var localAll = _recentPlayersStoreRead();
+        var local = localAll[key];
+        if (Object.prototype.toString.call(local) === '[object Array]') local.forEach(add);
+        var list = [];
+        for (var id in merged) {
+            if (Object.prototype.hasOwnProperty.call(merged, id)) list.push(merged[id]);
+        }
+        list.sort(function (a, b) { return (b.at || 0) - (a.at || 0); });
+        return list.slice(0, RECENT_PLAYERS_LIMIT);
+    }
+    function rememberRecentPlayer(gameId, id, name, zone) {
+        var e = _cleanRecentPlayerEntry({ id: id, name: name, zone: zone, at: Date.now() });
+        if (!gameId || !e) return;
+        var key = String(gameId);
+        var all = _recentPlayersStoreRead();
+        var list = (Object.prototype.toString.call(all[key]) === '[object Array]') ? all[key] : [];
+        var prev = null;
+        var next = [];
+        for (var i = 0; i < list.length; i++) {
+            var cur = _cleanRecentPlayerEntry(list[i]);
+            if (!cur) continue;
+            if (cur.id === e.id) prev = cur; else next.push(cur);
+        }
+        if (prev) {
+            if (!e.name && prev.name) e.name = prev.name;
+            if (!e.zone && prev.zone) e.zone = prev.zone;
+        }
+        next.unshift(e);
+        all[key] = next.slice(0, 10);
+        _recentPlayersStoreWrite(all);
+        if (currentGame && String(currentGame.id) === key) renderRecentPlayers(currentGame);
+    }
+    function useRecentPlayer(item) {
+        if (!item || !item.id) return;
+        var input = document.getElementById('playerId');
+        if (!input) return;
+        input.value = item.id;
+        if (item.zone && currentGame && isZoneRequired(currentGame)) {
+            var zoneInput = document.getElementById('zoneId');
+            if (zoneInput) {
+                zoneInput.value = item.zone;
+                zoneInput.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+        }
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        if (verifyState.scrapeEnabled && (verifyState.isFFVerify || verifyState.isBSVerify)) {
+            scheduleAutoVerify(0, false);
+        }
+        try { input.focus(); } catch (_) {}
+    }
+    function renderRecentPlayers(game) {
+        var wrap = document.getElementById('recentPlayers');
+        var listEl = document.getElementById('recentPlayersList');
+        if (!wrap || !listEl) return;
+        if (!game || getPlayerInputType(game) !== 'numeric') {
+            wrap.hidden = true;
+            wrap.style.display = 'none';
+            listEl.innerHTML = '';
+            return;
+        }
+        var items = getRecentPlayersForGame(game.id);
+        while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
+        if (!items.length) {
+            wrap.hidden = true;
+            wrap.style.display = 'none';
+            return;
+        }
+        items.forEach(function (item) {
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'nx-recent-player';
+            btn.dataset.recentPlayerId = item.id;
+            btn.setAttribute('aria-label', item.name ? ('Usar ' + item.name + ', ID ' + item.id) : ('Usar ID ' + item.id));
+            var nameEl = document.createElement('span');
+            nameEl.className = 'nx-recent-player-name';
+            nameEl.textContent = item.name || ('ID ' + item.id);
+            btn.appendChild(nameEl);
+            if (item.name) {
+                var idEl = document.createElement('span');
+                idEl.className = 'nx-recent-player-id';
+                idEl.textContent = 'ID ' + item.id;
+                btn.appendChild(idEl);
+            }
+            btn.addEventListener('click', function () { useRecentPlayer(item); });
+            listEl.appendChild(btn);
+        });
+        wrap.hidden = false;
+        wrap.style.display = '';
+    }
+
     function setNickUIOk(nick) {
         verifyState.verifiedNick = nick || '';
         var el = document.getElementById('playerNickname');
@@ -2522,12 +2656,13 @@ window.nxDebug = function () {};
 
         if (uid === verifyState.lastUidVerified) {
             var n0 = getVerifyCachedNick(uid);
-            if (n0) { setNickUIOk(n0); return; }
+            if (n0) { setNickUIOk(n0); rememberRecentPlayer(verifyState.gameId, uid, n0, getCurrentZoneValue()); return; }
         }
         var cached = getVerifyCachedNick(uid);
         if (cached) {
             verifyState.lastUidVerified = uid;
             setNickUIOk(cached);
+            rememberRecentPlayer(verifyState.gameId, uid, cached, getCurrentZoneValue());
             return;
         }
 
@@ -2546,7 +2681,8 @@ window.nxDebug = function () {};
         var verifyPath = verifyState.isBSVerify
             ? '/store/player/verify/bloodstrike'
             : '/store/player/verify';
-        var url = verifyPath + '?gid=' + encodeURIComponent(verifyState.gameId || '') + '&uid=' + encodeURIComponent(uid);
+        var gidForRequest = verifyState.gameId || '';
+        var url = verifyPath + '?gid=' + encodeURIComponent(gidForRequest) + '&uid=' + encodeURIComponent(uid);
 
         fetch(url, { signal: verifyState.inflightController.signal })
             .then(function(res) {
@@ -2566,6 +2702,7 @@ window.nxDebug = function () {};
                     setVerifyCachedNick(uid, nick);
                     verifyState.lastUidVerified = uid;
                     setNickUIOk(nick);
+                    rememberRecentPlayer(gidForRequest || verifyState.gameId, uid, nick, getCurrentZoneValue());
                 });
             })
             .catch(function(e) {
@@ -2994,6 +3131,7 @@ window.nxDebug = function () {};
         }
 
         updateVerifyUI(game);
+        renderRecentPlayers(game);
     }
 
     /* ── Select Package & bind form ───────────────────────── */
@@ -4030,7 +4168,20 @@ window.nxDebug = function () {};
                     }
                 }
             }
-            
+
+            if (currentGame && getPlayerInputType(currentGame) === 'numeric') {
+                var recentIdInput = document.getElementById('playerId');
+                var recentNickInput = document.getElementById('playerNicknameHidden');
+                if (recentIdInput) {
+                    rememberRecentPlayer(
+                        currentGame.id,
+                        String(recentIdInput.value || '').trim(),
+                        recentNickInput ? recentNickInput.value : '',
+                        getCurrentZoneValue()
+                    );
+                }
+            }
+
             var btn = document.getElementById('sidebarSubmitBtn');
             var label = document.getElementById('sidebarSubmitLabel');
             if (btn && label) {

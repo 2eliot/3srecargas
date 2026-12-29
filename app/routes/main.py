@@ -63,6 +63,54 @@ def _get_setting_val(key, default=''):
     return row.value if row else default
 
 
+def _recent_player_ids_for_account():
+    """Últimos 3 IDs usados por la cuenta en cada juego (con su nombre si se conoce).
+
+    Solo aplica a cuentas registradas/Google: se sacan de sus propias órdenes
+    (account_user_id). Los invitados usan el historial local del navegador.
+    """
+    try:
+        from ..utils.auth_accounts import is_account_user
+        if not is_account_user(current_user):
+            return {}
+        rows = (
+            db.session.query(Order.game_id, Order.player_id, Order.player_nickname,
+                             Order.zone_id, Order.created_at)
+            .filter(Order.account_user_id == current_user.id,
+                    Order.player_id.isnot(None), Order.player_id != '')
+            .order_by(Order.created_at.desc(), Order.id.desc())
+            .limit(5000)
+            .all()
+        )
+    except Exception:
+        return {}
+
+    epoch = datetime(1970, 1, 1)
+    by_game = {}
+    for game_id, player_id, nickname, zone_id, created_at in rows:
+        player_id = (player_id or '').strip()
+        if not game_id or not player_id:
+            continue
+        entries = by_game.setdefault(str(game_id), [])
+        found = next((e for e in entries if e['id'] == player_id), None)
+        if found is None:
+            if len(entries) >= 3:
+                continue
+            at_ms = int((created_at - epoch).total_seconds() * 1000) if created_at else 0
+            entries.append({
+                'id': player_id,
+                'name': (nickname or '').strip(),
+                'zone': (zone_id or '').strip(),
+                'at': at_ms,
+            })
+        else:
+            if not found['name'] and (nickname or '').strip():
+                found['name'] = (nickname or '').strip()
+            if not found['zone'] and (zone_id or '').strip():
+                found['zone'] = (zone_id or '').strip()
+    return by_game
+
+
 # Los rankings mensuales (Free Fire, Blood Strike, Cuentas, Niveles y los que cree el dueño) viven en la base de datos (RankingBoard) y se editan
 # en Admin → Dinámicas → Ranking. La lógica (premios, cierre de mes) está en utils/ranking_boards.py; aquí solo se arma lo que ve la tienda.
 _month_range_for_ve = RB.month_range_for_ve
@@ -459,6 +507,7 @@ def index():
         preselect_package_id=preselect_package_id,
         preselect_player_id=preselect_player_id,
         preselect_zone_id=preselect_zone_id,
+        recent_player_ids=_recent_player_ids_for_account(),
     )
 
 
