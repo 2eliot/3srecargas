@@ -263,6 +263,7 @@ ALLOWED_IMAGE_EXT = {'png', 'jpg', 'jpeg', 'webp', 'gif'}
 # que el archivo sea de verdad un MP4 / WEBM bien formado y se guarda tal cual, con nombre aleatorio.
 VIDEO_EXT = ('mp4', 'webm')
 BACKGROUND_VIDEO_MAX_BYTES = 1 * 1024 * 1024
+BANNER_VIDEO_MAX_BYTES = 4 * 1024 * 1024
 MAX_PIXELS = 16_000_000
 MEDIA_KINDS = {
     # tipo: (columna del perfil, tope en bytes, lado máximo en px, recorte cuadrado, conserva transparencia)
@@ -320,9 +321,13 @@ def save_media(file_storage, kind, user_id):
     ext = filename.rsplit('.', 1)[1].lower() if '.' in filename else ''
     if kind == 'background' and ext in VIDEO_EXT:
         return _save_background_video(file_storage, ext, user_id, label)
+    if kind == 'banner' and ext in VIDEO_EXT:
+        return _save_banner_video(file_storage, ext, user_id, label)
     if ext not in ALLOWED_IMAGE_EXT:
         if kind == 'background':
             return None, f'{label}: usa una imagen PNG, JPG, WEBP o GIF, o un video MP4 o WEBM de hasta 1 MB.'
+        if kind == 'banner':
+            return None, f'{label}: usa una imagen PNG, JPG, WEBP o GIF, o un video MP4 o WEBM de hasta 4 MB.'
         return None, f'{label}: usa una imagen PNG, JPG, WEBP o GIF.'
     data = file_storage.stream.read(max_bytes + 1)
     if not data:
@@ -416,13 +421,14 @@ def _valid_webm(data):
     return len(data) > 64 and data[:4] == b'\x1a\x45\xdf\xa3' and b'webm' in data[:64] and b'\x18\x53\x80\x67' in data[:4096]
 
 
-def _save_background_video(file_storage, ext, user_id, label):
-    """Guarda el video del fondo del perfil. Devuelve (ruta_relativa, mensaje_de_error). Tope: 1 MB."""
-    data = file_storage.stream.read(BACKGROUND_VIDEO_MAX_BYTES + 1)
+def _save_profile_video(file_storage, ext, user_id, label, max_bytes, prefix):
+    """Guarda un video MP4/WEBM del perfil comprobando que sea real. Devuelve (ruta_relativa, error)."""
+    max_mb = max_bytes // (1024 * 1024)
+    data = file_storage.stream.read(max_bytes + 1)
     if not data:
         return None, f'{label}: el archivo está vacío.'
-    if len(data) > BACKGROUND_VIDEO_MAX_BYTES:
-        return None, f'{label}: el video pesa demasiado, el máximo es 1 MB. Usa uno más corto o más liviano.'
+    if len(data) > max_bytes:
+        return None, f'{label}: el video pesa demasiado, el máximo es {max_mb} MB. Usa uno más corto o más liviano.'
     # el tipo REAL lo decide el contenido, no la extensión que trae el nombre
     if len(data) >= 12 and data[4:8] == b'ftyp':
         real, ok = 'mp4', _valid_mp4(data)
@@ -434,10 +440,20 @@ def _save_background_video(file_storage, ext, user_id, label):
         return None, f'{label}: ese archivo no es un video {ext.upper()} válido.'
     folder_rel = f'profiles/{int(user_id)}'
     os.makedirs(os.path.join(_upload_root(), *folder_rel.split('/')), exist_ok=True)
-    rel = f'{folder_rel}/background_{secrets.token_hex(6)}.{real}'
+    rel = f'{folder_rel}/{prefix}_{secrets.token_hex(6)}.{real}'
     with open(os.path.join(_upload_root(), *rel.split('/')), 'wb') as handle:
         handle.write(data)
     return rel, ''
+
+
+def _save_background_video(file_storage, ext, user_id, label):
+    """Guarda el video del fondo del perfil. Devuelve (ruta_relativa, mensaje_de_error). Tope: 1 MB."""
+    return _save_profile_video(file_storage, ext, user_id, label, BACKGROUND_VIDEO_MAX_BYTES, 'background')
+
+
+def _save_banner_video(file_storage, ext, user_id, label):
+    """Guarda el video de la portada (banner) del perfil. Devuelve (ruta_relativa, mensaje_de_error). Tope: 4 MB."""
+    return _save_profile_video(file_storage, ext, user_id, label, BANNER_VIDEO_MAX_BYTES, 'banner')
 
 
 # Límites de una animación que se vuelve a codificar (protegen la memoria del servidor: cada cuadro decodificado pesa ancho × alto × 4 bytes).

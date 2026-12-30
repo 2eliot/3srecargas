@@ -50,6 +50,14 @@ html.lite .pf-bg-video { display: none !important; }
     background: var(--bn-image, linear-gradient(var(--bn-angle), var(--bn-c1), var(--bn-c2))) center / cover no-repeat;
     overflow: hidden;
 }
+/* El banner de la tienda de puntos también puede ser un VIDEO (MP4/WEBM de hasta 4 MB): se ve moviéndose en la portada. */
+.pf-bn-video {
+    display: none; position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%;
+    object-fit: cover; border-radius: inherit; pointer-events: none; z-index: 0;
+}
+.pf-banner .pf-bn-video:not([hidden]) { display: block; }
+html.lite .pf-bn-video { display: none !important; }
+@media (prefers-reduced-motion: reduce) { .pf-bn-video { display: none !important; } }
 /* El marco de la portada es una imagen que se estira sobre ella. Con "Cuánto sobresale" (--bn-ov-extra = fracción del alto de la portada, de 0 a .5) se dibuja
    MÁS ALTA que la portada, igual por arriba y por abajo: la franja del centro cae justo sobre la portada y lo que dibujaste fuera de ella (unas manos, por
    ejemplo) se sale. Con 0 queda como siempre. Arriba se deja libre ese mismo alto (margen en % del ancho = 40 % del ancho es el alto de la portada 5:2). */

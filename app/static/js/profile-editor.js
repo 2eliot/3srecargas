@@ -149,9 +149,11 @@
     function originalMedia() {
         var avWrap = frameWrap('avatar'), bnWrap = frameWrap('banner');
         var bg = dropOrig('background');
+        var bn = dropOrig('banner');
         return {
             avatar: dropOrig('avatar').url,
-            banner: dropOrig('banner').url,
+            banner: bn.video ? '' : bn.url,
+            bannerVideo: bn.video ? bn.url : '',
             background: bg.video ? '' : bg.url,
             backgroundVideo: bg.video ? bg.url : '',
             avatar_frame: avWrap ? (avWrap.getAttribute('data-own-url') || '') : '',
@@ -165,8 +167,8 @@
     function ownEffective(kind) {
         if (media[kind].file) return media[kind].file;
         if (media[kind].removed) return '';
-        // el fondo puede ser un VIDEO (MP4 o WEBM): se guarda aparte porque no se dibuja como imagen de fondo
-        return orig[kind] || (kind === 'background' ? orig.backgroundVideo : '');
+        // el banner y el fondo pueden ser un VIDEO (MP4 o WEBM): se guardan aparte porque no se dibujan como imagen de fondo
+        return orig[kind] || ((kind === 'background' || kind === 'banner') ? orig[kind + 'Video'] : '');
     }
     // Foto, portada o fondo de la tienda de puntos elegido en "Ver mis fotos / fondos" (el radio marcado que no es "Mi ..."), o null.
     var SHOP_CHOICE = { avatar: 'avatar_photo_choice', banner: 'banner_photo_choice', background: 'background_choice' };
@@ -190,6 +192,26 @@
     }
     function setBackgroundVideo(url) {
         var el = scope.querySelector('.pf-bg-video');
+        if (!el) return;
+        if (url) {
+            if (el.getAttribute('src') !== url) el.setAttribute('src', url);
+            el.hidden = false;
+            try { var p = el.play(); if (p && p.catch) p.catch(function () { /* el navegador no deja reproducir solo */ }); } catch (_) { /* nada */ }
+        } else {
+            try { el.pause(); } catch (_) { /* nada */ }
+            el.hidden = true;
+            el.removeAttribute('src');
+        }
+    }
+    // ¿lo que se ve de banner es un video? (el de la tienda elegido, el recién elegido, o el que ya estaba guardado)
+    function bannerIsVideo() {
+        var radio = shopRadio('banner');
+        if (radio) return radio.getAttribute('data-asset-video') === '1';
+        if (media.banner.file) return media.banner.isVideo;
+        return !media.banner.removed && !orig.banner && !!orig.bannerVideo;
+    }
+    function setBannerVideo(url) {
+        var el = scope.querySelector('.pf-bn-video');
         if (!el) return;
         if (url) {
             if (el.getAttribute('src') !== url) el.setAttribute('src', url);
@@ -249,16 +271,26 @@
                 applyText();
             }
         }
-        // banner y fondo (variables CSS con url())
-        [['banner', '--bn-image'], ['background', '--bg-image']].forEach(function (pair) {
-            var url = effective(pair[0]);
-            if (pair[0] === 'background') {
-                if (backgroundIsVideo()) { scope.style.removeProperty(pair[1]); setBackgroundVideo(url); return; }
-                setBackgroundVideo('');
-            }
-            if (!url) scope.style.removeProperty(pair[1]);
-            else scope.style.setProperty(pair[1], /^url\(/.test(url) ? url : "url('" + url + "')");
-        });
+        // banner: imagen/GIF animado o video
+        var bnUrl = effective('banner');
+        if (bannerIsVideo()) {
+            scope.style.removeProperty('--bn-image');
+            setBannerVideo(bnUrl);
+        } else {
+            setBannerVideo('');
+            if (!bnUrl) scope.style.removeProperty('--bn-image');
+            else scope.style.setProperty('--bn-image', /^url\(/.test(bnUrl) ? bnUrl : "url('" + bnUrl + "')");
+        }
+        // fondo: imagen o video
+        var bgUrl = effective('background');
+        if (backgroundIsVideo()) {
+            scope.style.removeProperty('--bg-image');
+            setBackgroundVideo(bgUrl);
+        } else {
+            setBackgroundVideo('');
+            if (!bgUrl) scope.style.removeProperty('--bg-image');
+            else scope.style.setProperty('--bg-image', /^url\(/.test(bgUrl) ? bgUrl : "url('" + bgUrl + "')");
+        }
         // marcos (imágenes encima de la foto y del banner)
         syncOwnCards();
         [['avatar', 'pfAvOverlay'], ['banner', 'pfBnOverlay']].forEach(function (pair) {

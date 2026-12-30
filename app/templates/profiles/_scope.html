@@ -12,6 +12,7 @@
     <article class="pf" id="pfCard">
         <div class="pf-banner" id="pfBanner">
             <div class="pf-banner-art"></div>
+            {% if v.banner_video or preview %}<video class="pf-bn-video" {% if v.banner_video %}src="{{ url_for('static', filename=v.banner_video) }}"{% else %}hidden{% endif %} autoplay muted loop playsinline preload="auto" disablepictureinpicture disableremoteplayback tabindex="-1" aria-hidden="true"></video>{% endif %}
             <span class="pf-bn-frame" aria-hidden="true"></span>
             {% if preview or v.banner_frame %}<img class="pf-bn-overlay" id="pfBnOverlay" alt="" {% if v.banner_frame %}src="{{ url_for('static', filename=v.banner_frame) }}"{% else %}hidden{% endif %}>{% endif %}
         </div>

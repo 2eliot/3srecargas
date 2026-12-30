@@ -59,7 +59,8 @@
     {%- set cur_url = url_for('static', filename='uploads/' + current) if current else '' -%}
     {%- set cur_is_video = current and (current.rsplit('.', 1)[-1] in ['mp4', 'webm']) -%}
     {%- set blocked = (not current) and image_count >= max_images -%}
-    <div class="pf-field pf-file" data-file-kind="{{ kind }}" data-max-mb="{{ limits_mb[kind] }}"{% if video %} data-video-max-mb="{{ background_video_mb }}"{% endif %}>
+    {%- set video_max_mb = background_video_mb if kind == 'background' else banner_video_mb -%}
+    <div class="pf-field pf-file" data-file-kind="{{ kind }}" data-max-mb="{{ limits_mb[kind] }}"{% if video %} data-video-max-mb="{{ video_max_mb }}"{% endif %}>
         <span class="pf-label">{{ label }}</span>
         {#- Zona para elegir la imagen (tocar o arrastrar), con miniatura; el <input type="file"> de verdad sigue dentro, escondido -#}
         <label class="pf-drop{{ ' is-disabled' if blocked }}" for="f_{{ kind }}" data-drop data-orig-url="{{ cur_url }}" data-orig-video="{{ '1' if cur_is_video else '0' }}">
@@ -71,7 +72,7 @@
             </span>
             <span class="pf-drop-btn" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M5 20h14"/></svg></span>
         </label>
-        <p class="pf-hint">{{ hint }} {% if video %}Imagen: máximo {{ limits_mb[kind] }} MB · Video: máximo {{ background_video_mb }} MB.{% else %}Máximo {{ limits_mb[kind] }} MB.{% endif %}</p>
+        <p class="pf-hint">{{ hint }} {% if video %}Imagen: máximo {{ limits_mb[kind] }} MB · Video: máximo {{ video_max_mb }} MB.{% else %}Máximo {{ limits_mb[kind] }} MB.{% endif %}</p>
         {% if size %}<p class="pf-sizehint"><b>Medida ideal:</b> {{ size }}</p>{% endif %}
         <p class="pf-file-limit" {% if current or image_count < max_images %}hidden{% endif %}>Tu perfil ya tiene {{ max_images }} imágenes, que es el máximo. Quita una para subir esta.</p>
         <p class="pf-file-error" role="alert" hidden></p>
@@ -274,7 +275,7 @@
             {% endcall %}
 
             {% call pop('pop_banner', 'Portada (banner)') %}
-                {{ file_field('banner', 'Imagen de la portada', 'PNG, JPG, WEBP o GIF animado. Se ve horizontal (5:2).', profile and profile.banner_path) }}
+                {{ file_field('banner', 'Imagen de la portada', 'PNG, JPG, WEBP o GIF animado; o video MP4/WEBM. Se ve horizontal (5:2).', profile and profile.banner_path, video=True) }}
                 {{ owned_panel('banner_photo', 'banner_photo_choice', 'fotos', 'fotos', 'Todavía no tienes portadas de la tienda de puntos.', 'Mi portada', True) }}
                 <details class="pf-sub">
                     <summary>Colores de la portada <small>(si no subes imagen)</small></summary>

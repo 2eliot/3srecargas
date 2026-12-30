@@ -27,7 +27,7 @@ from ..utils.profile_social import (
 )
 from ..utils.profile_frames import selected_frame_url, shop_frames, usable_frame
 from ..utils.profiles import (
-    ACCENT_SWATCHES, BACKGROUND_PRESETS, BACKGROUND_VIDEO_MAX_BYTES, BANNER_COLOR_PRESETS,
+    ACCENT_SWATCHES, BACKGROUND_PRESETS, BACKGROUND_VIDEO_MAX_BYTES, BANNER_COLOR_PRESETS, BANNER_VIDEO_MAX_BYTES,
     BIO_MAX, DISPLAY_NAME_MAX, MAX_PROFILE_IMAGES, MEDIA_KINDS, MEDIA_LABELS, NAME_FONTS, STATUS_MAX, clean_text, delete_media,
     get_or_create_profile, get_profile, is_video_path, load_theme, media_url_path, profile_image_count, reset_profile, save_media, theme_attrs,
     theme_from_form, theme_vars,
@@ -167,7 +167,9 @@ def build_view(user, profile, owner_view=False, preview=False, viewer=None):
         'bio': shown_bio,
         'status_text': shown_status,
         'avatar': media_url_path(avatar_path) if profile else '',
-        'banner': media_url_path(banner_path) if profile else '',
+        # el banner puede ser una imagen/GIF animado o un VIDEO MP4/WEBM: `banner` es la imagen (vacía si es video) y `banner_video` el video
+        'banner': media_url_path(banner_path) if profile and not is_video_path(banner_path) else '',
+        'banner_video': media_url_path(banner_path) if profile and is_video_path(banner_path) else '',
         # el fondo puede ser una imagen o un VIDEO corto: `background` es la imagen (vacía si es video) y `background_video` el video
         'background': media_url_path(background_path) if profile and not is_video_path(background_path) else '',
         'background_video': media_url_path(background_path) if profile and is_video_path(background_path) else '',
@@ -349,6 +351,7 @@ def _editor_context(user, profile):
         'name_fonts': list(NAME_FONTS),
         'limits_mb': {kind: spec[1] // (1024 * 1024) for kind, spec in MEDIA_KINDS.items()},
         'background_video_mb': BACKGROUND_VIDEO_MAX_BYTES // (1024 * 1024),
+        'banner_video_mb': BANNER_VIDEO_MAX_BYTES // (1024 * 1024),
         'status': profile_status(profile),
     }
 

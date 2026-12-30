@@ -135,7 +135,8 @@ html.lite .tp-modal-card { backdrop-filter: none !important; -webkit-backdrop-fi
 /* Vista previa del perfil dentro de la ventana: la misma miniatura del editor (profile.css, se pide solo al abrirla). */
 .tp-modal .tp-preview.pf-pop-preview { max-height: 330px; padding: 0; margin: 0 0 12px; border: 1px solid rgba(255,255,255,.12); border-radius: 14px; }
 .tp-preview-note { margin: 0 0 12px; padding: 14px 12px; border-radius: 14px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.12); font-size: 12.5px; color: rgba(255,255,255,.75); text-align: center; line-height: 1.45; }
-.tp-preview-note img { display: block; max-width: 100%; max-height: 140px; margin: 0 auto 10px; border-radius: 10px; }
+.tp-preview-note img,
+.tp-preview-note video { display: block; max-width: 100%; max-height: 140px; margin: 0 auto 10px; border-radius: 10px; object-fit: cover; }
 .tp-modal-actions.is-stack { flex-direction: column; }
 .tp-modal-actions .tp-card-btn { width: auto; padding: 12px 16px; font-size: 12.5px; }
 .tp-card-price .tp-pts small { text-transform: none; letter-spacing: 0; font-size: 10px; }

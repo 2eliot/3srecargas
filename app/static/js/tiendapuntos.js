@@ -554,7 +554,16 @@
             if (!img) { av.textContent = ''; img = document.createElement('img'); img.alt = ''; av.appendChild(img); }
             img.src = url;
         } else if (item.kind === 'banner_photo') {
-            scope.style.setProperty('--bn-image', "url('" + url + "')");
+            var bnVideo = scope.querySelector('.pf-bn-video');
+            if (item.asset_video && bnVideo) {
+                scope.style.removeProperty('--bn-image');
+                bnVideo.src = url;
+                bnVideo.hidden = false;
+                try { var bnPlayed = bnVideo.play(); if (bnPlayed && bnPlayed.catch) bnPlayed.catch(function () { /* sin autoplay */ }); } catch (_) { /* nada */ }
+            } else {
+                if (bnVideo) { try { bnVideo.pause(); } catch (_) { /* nada */ } bnVideo.hidden = true; bnVideo.removeAttribute('src'); }
+                scope.style.setProperty('--bn-image', "url('" + url + "')");
+            }
         } else if (item.kind === 'background') {
             scope.setAttribute('data-bg', 'image');
             var video = scope.querySelector('.pf-bg-video');
@@ -612,7 +621,13 @@
             // sin cuenta no hay perfil que mostrar: se ve el artículo solo y se invita a entrar
             var note = el('div', 'tp-preview-note');
             stage.classList.remove('pf-pop-preview');
-            if (!item.asset_video) {
+            if (item.asset_video) {
+                var clip = document.createElement('video');
+                clip.src = '/static/uploads/' + item.asset;
+                clip.muted = true; clip.loop = true; clip.playsInline = true; clip.autoplay = true; clip.preload = 'metadata';
+                clip.setAttribute('muted', ''); clip.setAttribute('playsinline', ''); clip.setAttribute('aria-hidden', 'true');
+                note.appendChild(clip);
+            } else {
                 var picture = document.createElement('img');
                 picture.src = '/static/uploads/' + item.asset;
                 picture.alt = '';
