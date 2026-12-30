@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Completa tu cuenta — 3S Recargas</title>
+    {% include '_head_common.html' %}
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@400;600;700;800;900&family=Archivo+Black&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ static_v('css/main.css') }}">
+    <link rel="stylesheet" href="{{ static_v('css/neon.css') }}">
+    <style>
+        .auth-container { max-width: 430px; margin: 60px auto; padding: 0 20px; }
+        .flash { padding: 12px; border-radius: 10px; margin-bottom: 14px; font-size: 14px; }
+        .flash-danger { background: rgba(239,68,68,.1); border: 1px solid rgba(239,68,68,.3); color: var(--danger); }
+        .flash-success { background: rgba(34,197,94,.1); border: 1px solid rgba(34,197,94,.3); color: var(--success); }
+        .flash-info { background: rgba(59,130,246,.1); border: 1px solid rgba(59,130,246,.3); color: var(--info); }
+        .flash-warning { background: rgba(245,158,11,.1); border: 1px solid rgba(245,158,11,.3); color: var(--warning); }
+        .ca-field { display: grid; gap: 6px; }
+        .ca-hint { margin: 0; font-size: 12px; color: rgba(255,255,255,.62); line-height: 1.4; }
+        .ca-logout { margin: 14px 0 0; text-align: center; }
+        .ca-logout button { background: none; border: 0; color: rgba(255,255,255,.65); font: inherit; font-size: 13px; cursor: pointer; text-decoration: underline; }
+    </style>
+</head>
+<body>
+    {{ bg_video_layer(DRAWER_BG_VIDEOS.drawer_bg_login) }}
+    {% if DRAWER_BG_IMAGES.drawer_bg_login %}
+    <div aria-hidden="true" style="position:fixed;top:0;right:0;bottom:0;left:0;z-index:-1;background-color:#000;background-image:linear-gradient(rgba(0,0,0,.72),rgba(0,0,0,.72)), url('{{ url_for('static', filename='uploads/' + DRAWER_BG_IMAGES.drawer_bg_login) }}');background-size:cover;background-position:center;background-repeat:no-repeat;"></div>
+    {% endif %}
+    <header class="site-header">
+        <div class="header-inner">
+            <a href="{{ url_for('main_bp.index') }}" class="logo-link">
+                {% if SITE_LOGO %}
+                    <img src="{{ url_for('static', filename='uploads/' + SITE_LOGO) }}" alt="Logo" class="logo-img">
+                {% else %}
+                    <img src="{{ url_for('static', filename='img/logo.png') }}" alt="3S Recargas" class="logo-img"
+                         onerror="this.style.display='none';document.getElementById('logo-text').style.display='flex'">
+                    <span class="logo-text" id="logo-text">3S<span>Recargas</span></span>
+                {% endif %}
+            </a>
+        </div>
+    </header>
+
+    <main class="auth-container nx-store">
+        <section class="glass-panel rdm-card">
+            <div class="rdm-head">
+                <span class="rdm-kicker">Último paso</span>
+                <h1 class="rdm-title">Completa tu cuenta</h1>
+                <p class="rdm-sub">Antes de continuar elige tu nombre de usuario y tu nombre para mostrar. Son obligatorios para tu perfil, tus compras con cuenta y el Top.</p>
+            </div>
+
+            {% with messages = get_flashed_messages(with_categories=true) %}
+                {% if messages %}
+                    {% for category, message in messages %}
+                    <div class="flash flash-{{ category }}">{{ message }}</div>
+                    {% endfor %}
+                {% endif %}
+            {% endwith %}
+
+            <form method="POST" action="{{ url_for('auth_bp.complete_account', next=next_url or None) }}" class="rdm-step">
+                <div class="ca-field">
+                    <label class="rdm-label" for="c_username">Nombre de usuario</label>
+                    <input type="text" id="c_username" name="username" required minlength="3" maxlength="20" pattern="[A-Za-z0-9._\-]{3,20}"
+                           class="glass-input nx-auth-input" placeholder="Ej: juan_gamer" autocomplete="username" autocapitalize="none" spellcheck="false"
+                           value="{{ values.username or '' }}">
+                    <p class="ca-hint">De 3 a 20 caracteres: letras, números, punto, guion o guion bajo. Sale en tu perfil como @usuario.</p>
+                </div>
+                <div class="ca-field">
+                    <label class="rdm-label" for="c_display_name">Nombre para mostrar</label>
+                    <input type="text" id="c_display_name" name="display_name" required maxlength="{{ display_name_max }}"
+                           class="glass-input nx-auth-input" placeholder="Ej: Juan Gamer" autocomplete="nickname"
+                           value="{{ values.display_name or '' }}">
+                    <p class="ca-hint">Es el nombre que se ve en tu perfil y en el Top.</p>
+                </div>
+                <button type="submit" class="rdm-btn red-glow-pill">
+                    <span class="rdm-btn-label">Guardar y continuar</span>
+                </button>
+            </form>
+            <form method="POST" action="{{ url_for('auth_bp.logout') }}" class="ca-logout">
+                <button type="submit">Cerrar sesión</button>
+            </form>
+        </section>
+    </main>
+</body>
+</html>

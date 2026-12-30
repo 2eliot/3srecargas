@@ -412,13 +412,18 @@ def edit_profile():
         flash('Demasiados cambios seguidos. Espera unos minutos e intenta de nuevo.', 'danger')
         return redirect(url_for('profiles_bp.edit_profile'))
 
+    # El nombre para mostrar es obligatorio. Se limpia y se tachan datos de contacto antes de guardar nada.
+    display_name_value, display_changed = mask_contact_info(clean_text(request.form.get('display_name'), DISPLAY_NAME_MAX))
+    if not display_name_value:
+        flash('Escribe tu nombre para mostrar.', 'danger')
+        return redirect(url_for('profiles_bp.edit_profile'))
     profile = get_or_create_profile(user)
     errors = []
     # Regla de la tienda: nada de enlaces, redes sociales, correos, teléfonos ni números de ID en lo que ve el público. Lo que se
     # detecta se TACHA CON ASTERISCOS (el resto del texto sí se guarda) y se avisa.
     masked_fields = []
-    profile.display_name, changed = mask_contact_info(clean_text(request.form.get('display_name'), DISPLAY_NAME_MAX))
-    if changed:
+    profile.display_name = display_name_value
+    if display_changed:
         masked_fields.append('el nombre')
     profile.bio, changed = mask_contact_info(clean_text(request.form.get('bio'), BIO_MAX, multiline=True))
     if changed:

@@ -431,6 +431,36 @@ def create_app(config_class=Config):
             return redirect(url_for('admin_bp.login'))
         return None
 
+    @app.before_request
+    def _require_account_identity():
+        """Las cuentas de Google (y cualquier cuenta sin nombre de usuario) deben elegir nombre de usuario y nombre para mostrar
+        antes de seguir usando la tienda, comprar o canjear. Así ninguna cuenta nueva queda sin perfil ni ocupa un puesto invisible."""
+        from flask import flash, jsonify, redirect, request, url_for
+        from .utils.auth_accounts import is_account_user
+
+        if not current_user.is_authenticated or current_user.__class__.__name__ != 'User':
+            return None
+        if not is_account_user(current_user):
+            return None
+        path = request.path or ''
+        if path.startswith('/static/') or path == '/favicon.ico':
+            return None
+        if (request.endpoint or '') in ('auth_bp.complete_account', 'auth_bp.logout', 'static'):
+            return None
+        needs_username = not current_user.has_chosen_username
+        needs_display = False
+        if (getattr(current_user, 'account_kind', '') or '') == 'google_email':
+            from .utils.profiles import get_profile
+            profile = get_profile(current_user)
+            needs_display = not (profile and (profile.display_name or '').strip())
+        if not needs_username and not needs_display:
+            return None
+        if path.startswith('/api/'):
+            return jsonify({'ok': False, 'message': 'Completa tu nombre de usuario y tu nombre para mostrar para continuar.'}), 403
+        next_url = request.full_path.rstrip('?') if request.method == 'GET' and len(path) > 1 else None
+        flash('Para continuar, elige tu nombre de usuario y tu nombre para mostrar.', 'info')
+        return redirect(url_for('auth_bp.complete_account', next=next_url))
+
     @app.errorhandler(413)
     def _request_too_large(exc):
         """Subir varias imágenes grandes a la vez pasa del tope de 16 MB de una petición: antes salía una página en inglés

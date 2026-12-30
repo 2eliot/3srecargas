@@ -14,8 +14,9 @@ from ..utils.auth_accounts import (
     id_customer_orders, is_account_user, linked_orders, validate_email_address,
     validate_new_password, validate_username,
 )
+from ..utils.contact_filter import MASK_MESSAGE, mask_contact_info
 from ..utils.locks import check_rate_limit, client_ip
-from ..utils.profiles import get_profile
+from ..utils.profiles import DISPLAY_NAME_MAX, clean_text, get_or_create_profile, get_profile
 from .verify import verifiable_game_ids
 
 auth_bp = Blueprint('auth_bp', __name__)
@@ -72,6 +73,11 @@ def _signed_in_redirect():
     return None
 
 
+def _clean_display_name(raw):
+    """Nombre para mostrar limpio (sin datos de contacto): (texto, cambiado)."""
+    return mask_contact_info(clean_text(raw, DISPLAY_NAME_MAX))
+
+
 def _render_login_page(tab='id', status=200, values=None, admin_prompt=False):
     active_games = Game.query.filter_by(is_active=True).order_by(Game.position.asc(), Game.name.asc()).all()
     return render_template(
@@ -87,6 +93,7 @@ def _render_login_page(tab='id', status=200, values=None, admin_prompt=False):
         from_points_shop=(_safe_next_url(request.args.get('next')) or '').split('?')[0].rstrip('/') == '/tiendapuntos',
         active_tab=tab if tab in LOGIN_TABS else DEFAULT_LOGIN_TAB,
         form_values=values or {},
+        display_name_max=DISPLAY_NAME_MAX,
         id_customer_session=current_user.is_authenticated and current_user.__class__.__name__ == 'User',
     ), status
 
@@ -105,26 +112,32 @@ def register():
         return redirect(url_for('auth_bp.login'))
 
     username_raw = request.form.get('username', '')
+    display_name_raw = request.form.get('display_name', '')
     email_raw = request.form.get('email', '')
     password = request.form.get('password', '')
     repeat = request.form.get('password_repeat', '')
-    values = {'reg_username': username_raw.strip()[:40], 'reg_email': email_raw.strip()[:120]}
+    values = {
+        'reg_username': username_raw.strip()[:40], 'reg_display_name': display_name_raw.strip()[:DISPLAY_NAME_MAX],
+        'reg_email': email_raw.strip()[:120],
+    }
 
     if not check_rate_limit(f'register:{client_ip()}', REGISTER_MAX_ATTEMPTS, REGISTER_WINDOW_SECONDS):
         flash('Demasiados intentos seguidos. Espera un rato e intenta de nuevo.', 'danger')
         return _render_login_page('registro', 429, values)
 
     username, username_error = validate_username(username_raw)
+    display_name, display_changed = _clean_display_name(display_name_raw)
+    display_error = '' if display_name else 'Escribe tu nombre para mostrar.'
     email, email_error = validate_email_address(email_raw)
     password_error = validate_new_password(password, repeat, username=username_raw, email=email_raw)
-    errors = [message for message in (username_error, email_error, password_error) if message]
+    errors = [message for message in (username_error, display_error, email_error, password_error) if message]
     if errors:
         for message in errors:
             flash(message, 'danger')
         return _render_login_page('registro', 400, values)
 
     try:
-        user = create_registered_account(username, email, password)
+        user = create_registered_account(username, email, password, display_name=display_name)
     except IntegrityError:
         # Dos registros iguales al mismo tiempo: el segundo choca con el índice único.
         db.session.rollback()
@@ -133,6 +146,8 @@ def register():
 
     login_user(user, remember=True)
     flash('¡Tu cuenta está lista! Las compras que hagas con ella se guardan en tu historial y los puntos de tus recargas se guardan en ella.', 'success')
+    if display_changed:
+        flash(MASK_MESSAGE, 'warning')
     return redirect(_safe_next_url(request.args.get('next')) or url_for('auth_bp.profile'))
 
 
@@ -301,8 +316,76 @@ def google_login_callback():
         return redirect(url_for('auth_bp.login'))
 
     login_user(user, remember=True)
+    profile = get_profile(user)
+    display_name = (profile.display_name if profile and profile.display_name else '').strip()
+    if not user.has_chosen_username or (user.account_kind == GOOGLE_ACCOUNT_KIND and not display_name):
+        # Cuenta de Google nueva (o que le faltaba el nombre): antes de seguir tiene que elegir usuario y nombre para mostrar.
+        flash('Para continuar, elige tu nombre de usuario y tu nombre para mostrar.', 'info')
+        next_url = _safe_next_url(info.get('next')) or ''
+        return redirect(url_for('auth_bp.complete_account', next=next_url or None))
     flash('Sesión iniciada con Google.', 'success')
     return redirect(_safe_next_url(info.get('next')) or url_for('auth_bp.profile'))
+
+
+@auth_bp.route('/completar-cuenta', methods=['GET', 'POST'])
+@login_required
+def complete_account():
+    """Paso obligatorio para cuentas de Google (o cuentas sin nombre): elegir nombre de usuario y nombre para mostrar."""
+    blocked = _account_only()
+    if blocked:
+        return blocked
+    profile = get_profile(current_user)
+    current_display = (profile.display_name if profile and profile.display_name else '').strip()
+    missing_username = not current_user.has_chosen_username
+    missing_display = not current_display
+    if not missing_username and not missing_display:
+        return redirect(url_for('auth_bp.profile'))
+    next_url = _safe_next_url(request.values.get('next')) or ''
+    values = {
+        'username': current_user.username if current_user.has_chosen_username else '',
+        'display_name': current_display,
+    }
+    status = 200
+    if request.method == 'POST':
+        if not check_rate_limit(f'profile_complete:{current_user.id}', PROFILE_EDIT_MAX, LOGIN_WINDOW_SECONDS):
+            flash('Demasiados intentos seguidos. Espera unos minutos e intenta de nuevo.', 'danger')
+            return redirect(url_for('auth_bp.complete_account', next=next_url or None))
+        username_raw = request.form.get('username', '')
+        display_raw = request.form.get('display_name', '')
+        values = {'username': username_raw.strip()[:40], 'display_name': display_raw.strip()[:DISPLAY_NAME_MAX]}
+        username, username_error = validate_username(username_raw, exclude_user_id=current_user.id)
+        display_name, display_changed = _clean_display_name(display_raw)
+        display_error = '' if display_name else 'Escribe tu nombre para mostrar.'
+        errors = [message for message in (username_error, display_error) if message]
+        if errors:
+            for message in errors:
+                flash(message, 'danger')
+            status = 400
+        else:
+            current_user.username = username
+            profile = get_or_create_profile(current_user)
+            profile.display_name = display_name
+            try:
+                db.session.commit()
+            except IntegrityError:
+                db.session.rollback()
+                flash('Ese nombre de usuario ya está en uso. Elige otro.', 'danger')
+                status = 409
+            else:
+                try:
+                    from ..utils import profile_social
+                    profile_social.refresh_user(current_user)
+                    profile_social.recompute_ranks()
+                except Exception:
+                    db.session.rollback()
+                if display_changed:
+                    flash(MASK_MESSAGE, 'warning')
+                flash('¡Listo! Ya tienes tu nombre de usuario y tu nombre para mostrar.', 'success')
+                return redirect(next_url or url_for('auth_bp.profile'))
+    return render_template(
+        'auth/complete_account.html', values=values, next_url=next_url,
+        display_name_max=DISPLAY_NAME_MAX, missing_username=missing_username, missing_display=missing_display,
+    ), status
 
 
 def _finish_google_link(info):

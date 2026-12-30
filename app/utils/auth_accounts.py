@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 
 from datetime import datetime
 
-from ..models import db, AccountNotice, AdminUser, Game, User, Order, UserLinkedId
+from ..models import db, AccountNotice, AdminUser, Game, User, Order, UserLinkedId, UserProfile
 from .locks import acquire_lock, release_lock
 from .order_access import reference_tail_matches
 from .player_field import display_label, field_kind
@@ -414,7 +414,7 @@ def validate_new_password(password, repeat=None, username='', email=''):
     return ''
 
 
-def create_registered_account(username, email, password):
+def create_registered_account(username, email, password, display_name=''):
     """Crea la cuenta (ya validada) y la devuelve. El que llama maneja IntegrityError por si dos registros chocan."""
     user = User(
         username=username,
@@ -429,6 +429,10 @@ def create_registered_account(username, email, password):
     )
     user.set_password(password)
     db.session.add(user)
+    db.session.flush()
+    display_name = ' '.join(str(display_name or '').split())[:40]
+    if display_name:
+        db.session.add(UserProfile(user_id=user.id, is_public=True, moderation_hidden=False, display_name=display_name))
     db.session.commit()
     return user
 

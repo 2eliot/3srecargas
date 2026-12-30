@@ -287,6 +287,13 @@
                         <p class="nx-auth-hint">De 3 a 20 caracteres: letras, números, punto, guion o guion bajo.</p>
                     </div>
                     <div>
+                        <label class="rdm-label" for="reg_display_name">Nombre para mostrar</label>
+                        <input type="text" id="reg_display_name" name="display_name" required maxlength="{{ display_name_max }}"
+                               class="glass-input nx-auth-input" placeholder="Ej: Juan Gamer" autocomplete="nickname"
+                               value="{{ form_values.reg_display_name or '' }}">
+                        <p class="nx-auth-hint">Es el nombre que se ve en tu perfil y en el Top. Obligatorio.</p>
+                    </div>
+                    <div>
                         <label class="rdm-label" for="reg_email">Correo</label>
                         <input type="email" id="reg_email" name="email" required maxlength="120"
                                class="glass-input nx-auth-input" placeholder="correo@ejemplo.com" autocomplete="email" autocapitalize="none" spellcheck="false"

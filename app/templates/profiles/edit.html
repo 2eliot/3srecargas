@@ -221,8 +221,8 @@
             {% call pop('pop_pres', 'Mi presentación') %}
                 <div class="pf-field">
                     <label for="f_display_name">Nombre para mostrar</label>
-                    <input type="text" id="f_display_name" name="display_name" maxlength="{{ name_max }}" value="{{ profile.display_name if profile and profile.display_name else '' }}" placeholder="{{ v.handle }}" data-live>
-                    <p class="pf-hint">Si lo dejas vacío se usa tu usuario (@{{ v.handle }}).</p>
+                    <input type="text" id="f_display_name" name="display_name" required maxlength="{{ name_max }}" value="{{ profile.display_name if profile and profile.display_name else '' }}" placeholder="{{ v.handle }}" data-live>
+                    <p class="pf-hint">Obligatorio: es el nombre que se ve en tu perfil, en tu cuenta y en el Top.</p>
                     <p class="pf-warn" id="warn_display_name" role="alert" hidden>Detectamos un enlace, red social, correo, teléfono o número de ID: se guardará tachado con asteriscos (********).</p>
                 </div>
                 <div class="pf-field">
