@@ -324,7 +324,10 @@
                     (hasId ? '<div class="ranking-admin-archive-id"><span>ID</span><strong>' + escHtml(playerId) + '</strong></div>' : '') +
                     '<div class="ranking-admin-archive-stats">' +
                         '<span class="ranking-admin-archive-units"><strong>' + escHtml(entry.total_units) + '</strong> ' + escHtml(unitsLabel) + '</span>' +
-                        '<span class="ranking-admin-archive-prize">' + escHtml(formatReward(entry.prize_label, item)) + '</span>' +
+                        '<span class="ranking-admin-archive-prize">' +
+                            '<span class="ranking-admin-archive-prize-label">Premio ganado:</span>' +
+                            '<strong class="ranking-admin-archive-prize-value">' + escHtml(formatReward(entry.prize_label, item)) + '</strong>' +
+                        '</span>' +
                     '</div>' +
                     (detail ? '<div class="ranking-admin-archive-detail' + detailClass + '">' + escHtml(detail) + '</div>' : '') +
                     (entry.email ? '<div class="ranking-admin-archive-email" title="' + escHtml(entry.email) + '">' + escHtml(entry.email) + '</div>' : '') +
