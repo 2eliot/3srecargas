@@ -1452,19 +1452,57 @@ body.drawer-open { overflow: hidden; }
         background-position: 50% 0;
     }
 }
-.nx-recent-player-verified {
+.nx-recent-player-verified,
+.nx-player-nick-verified {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     flex: 0 0 auto;
-    width: 12px;
-    height: 12px;
-    filter: drop-shadow(0 0 3px rgba(59,130,246,.6));
+    width: 14px;
+    height: 14px;
 }
-.nx-recent-player-verified svg {
+.nx-player-nick-verified {
+    width: 15px;
+    height: 15px;
+    margin-left: 4px;
+    vertical-align: -2px;
+}
+.nx-recent-player-verified svg,
+.nx-player-nick-verified svg {
     display: block;
     width: 100%;
     height: 100%;
+    overflow: visible;
+    filter: drop-shadow(0 0 6px rgba(42,163,242,.65));
+    animation: pfSealPulse 3.2s ease-in-out infinite;
+}
+.nx-recent-player-verified .pf-seal,
+.nx-player-nick-verified .pf-seal {
+    fill: #2aa3f2;
+    stroke: #2aa3f2;
+    stroke-width: 2.2;
+    stroke-linejoin: round;
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: pfSealSpin 18s linear infinite;
+}
+.nx-recent-player-verified .pf-verified-check,
+.nx-player-nick-verified .pf-verified-check {
+    fill: none;
+    stroke: #fff;
+    stroke-width: 2.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+html.lite .nx-recent-player-verified svg,
+html.lite .nx-recent-player-verified .pf-seal,
+html.lite .nx-player-nick-verified svg,
+html.lite .nx-player-nick-verified .pf-seal { animation: none !important; }
+@media (prefers-reduced-motion: reduce) {
+    .nx-recent-player-verified svg,
+    .nx-recent-player-verified .pf-seal,
+    .nx-player-nick-verified svg,
+    .nx-player-nick-verified .pf-seal { animation: none !important; }
 }
 .nx-recent-player-meta {
     min-width: 0;

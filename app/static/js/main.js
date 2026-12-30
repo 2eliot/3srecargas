@@ -2644,10 +2644,9 @@ window.nxDebug = function () {};
                 var verEl = document.createElement('span');
                 verEl.className = 'nx-recent-player-verified';
                 verEl.setAttribute('aria-label', 'Verificado');
-                verEl.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true" focusable="false">' +
-                    '<circle cx="12" cy="12" r="11" fill="#2f8cff"></circle>' +
-                    '<path d="M6.8 12.4l3.4 3.4 7-7.4" fill="none" stroke="#fff" stroke-width="2.6" ' +
-                    'stroke-linecap="round" stroke-linejoin="round"></path></svg>';
+                verEl.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false">' +
+                    '<path class="pf-seal" d="M12.00 1.50 L15.18 4.33 L19.42 4.58 L19.67 8.82 L22.50 12.00 L19.67 15.18 L19.42 19.42 L15.18 19.67 L12.00 22.50 L8.82 19.67 L4.58 19.42 L4.33 15.18 L1.50 12.00 L4.33 8.82 L4.58 4.58 L8.82 4.33 Z"></path>' +
+                    '<path class="pf-verified-check" d="m7.4 12.6 3.1 3.1 6.1-6.6"></path></svg>';
                 nameRow.appendChild(verEl);
             }
             info.appendChild(nameRow);
@@ -2717,6 +2716,14 @@ window.nxDebug = function () {};
         nickNameEl.className = 'nx-player-nick-gold';
         nickNameEl.textContent = nick;
         el.appendChild(nickNameEl);
+        var nickVerEl = document.createElement('span');
+        nickVerEl.className = 'nx-player-nick-verified';
+        nickVerEl.setAttribute('aria-label', 'Verificado');
+        nickVerEl.setAttribute('role', 'img');
+        nickVerEl.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false">' +
+            '<path class="pf-seal" d="M12.00 1.50 L15.18 4.33 L19.42 4.58 L19.67 8.82 L22.50 12.00 L19.67 15.18 L19.42 19.42 L15.18 19.67 L12.00 22.50 L8.82 19.67 L4.58 19.42 L4.33 15.18 L1.50 12.00 L4.33 8.82 L4.58 4.58 L8.82 4.33 Z"></path>' +
+            '<path class="pf-verified-check" d="m7.4 12.6 3.1 3.1 6.1-6.6"></path></svg>';
+        el.appendChild(nickVerEl);
         el.style.display = 'block';
         if (btn) {
             btn.textContent = 'Verificado';
