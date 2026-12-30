@@ -75,6 +75,14 @@
     function currentTab() { return state.tabs.filter(function (t) { return t.key === state.activeTab; })[0] || null; }
     function byGame(tab) { return !!tab && tab.key === 'recargas'; }
     function groupKey(tab, item) { return byGame(tab) ? 'g' + (item.game_id || 0) : item.kind; }
+    // En "Recargas" los juegos salen en este orden: Free Fire, Blood Strike, Roblox y después los demás.
+    function gameGroupPriority(name) {
+        var n = String(name || '').toLowerCase();
+        if (n.indexOf('free fire') >= 0) return 0;
+        if (n.indexOf('blood strike') >= 0) return 1;
+        if (n.indexOf('roblox') >= 0) return 2;
+        return 3;
+    }
 
     function tabItems(tab) {
         if (!tab) return state.items;
@@ -89,13 +97,16 @@
                 seen[key] = {
                     key: key, count: 0, image: byGame(tab) ? (item.game_image || '') : '', icon: byGame(tab) ? '' : (SUB_ICONS[item.kind] || ''),
                     label: byGame(tab) ? (item.game_name || 'Otros') : (SUB_LABELS[item.kind] || item.kind_label || item.kind),
+                    priority: byGame(tab) ? gameGroupPriority(item.game_name) : 0,
                     order: byGame(tab) ? (item.game_position || 0) : KIND_ORDER.indexOf(item.kind)
                 };
                 groups.push(seen[key]);
             }
             seen[key].count += 1;
         });
-        groups.sort(function (a, b) { return (a.order - b.order) || a.label.localeCompare(b.label); });   // los juegos en el orden de la tienda; los tipos, siempre igual
+        groups.sort(function (a, b) {
+            return (a.priority - b.priority) || (a.order - b.order) || a.label.localeCompare(b.label);
+        });
         return groups.length > 1 ? groups : [];
     }
 

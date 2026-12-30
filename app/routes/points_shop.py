@@ -22,10 +22,10 @@ SHOP_ACTIONS_PER_MINUTE = 20
 # los juegos que ya tienen ruleta en "Puntos por ID".
 SHOP_TABS = (
     ('recargas', 'Recargas', ('package', 'card')),
+    ('ruletas', 'Ruletas', ()),
     ('marcos', 'Marcos', ('frame_avatar', 'frame_banner')),
     ('fondos', 'Fondos', ('background',)),
     ('fotos', 'Fotos', ('avatar_photo', 'banner_photo')),
-    ('ruletas', 'Ruletas', ()),
     ('perfil', 'Nivel y reputación', ('xp', 'reputation')),
 )
 
