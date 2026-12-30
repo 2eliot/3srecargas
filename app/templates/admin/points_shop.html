@@ -13,7 +13,8 @@
 .ps-item { display: grid; grid-template-columns: 64px 1fr auto; gap: 14px; align-items: center; padding: 12px; border: 1px solid var(--border); border-radius: 14px; margin-bottom: 10px; background: rgba(255,255,255,.02); }
 .ps-item.is-off { opacity: .6; }
 .ps-thumb { width: 64px; height: 64px; border-radius: 12px; background: rgba(255,255,255,.05); display: flex; align-items: center; justify-content: center; overflow: hidden; font-size: 26px; }
-.ps-thumb img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.ps-thumb img,
+.ps-thumb video { max-width: 100%; max-height: 100%; object-fit: contain; }
 .ps-name { font-weight: 700; }
 .ps-meta { font-size: 12.5px; color: var(--text-muted); margin-top: 3px; display: flex; flex-wrap: wrap; gap: 6px 12px; }
 .ps-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
@@ -169,9 +170,12 @@
     <div class="ps-kind-block">
         <h4>{{ kind_label }}</h4>
         {% for item in group %}
-        {% set thumb = item.image or (item.package.image if item.package else none) %}
+        {#- Los marcos, fondos y fotos guardan su archivo en `asset_path` (no en `image`): se usa para la miniatura -#}
+        {% set asset = item.asset_path if item.kind in ('frame_avatar', 'frame_banner', 'background', 'banner_photo', 'avatar_photo') and item.asset_path else none %}
+        {% set thumb = asset or item.image or (item.package.image if item.package else none) %}
+        {% set thumb_video = thumb and thumb.rsplit('.', 1)[-1] in ('mp4', 'webm') %}
         <div class="ps-item {{ '' if item.is_active else 'is-off' }}" id="a{{ item.id }}">
-            <div class="ps-thumb">{% if thumb %}<img src="{{ url_for('static', filename='uploads/' + thumb) }}" alt="">{% else %}🎁{% endif %}</div>
+            <div class="ps-thumb">{% if thumb %}{% if thumb_video %}<video src="{{ url_for('static', filename='uploads/' + thumb) }}" muted loop playsinline autoplay preload="metadata" aria-hidden="true"></video>{% else %}<img src="{{ url_for('static', filename='uploads/' + thumb) }}" alt="">{% endif %}{% else %}🎁{% endif %}</div>
             <div>
                 <div class="ps-name">{{ item.name }}
                     <span class="badge {{ 'badge-active' if item.is_active else 'badge-inactive' }}">{{ 'Visible' if item.is_active else 'Oculto' }}</span>

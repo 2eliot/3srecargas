@@ -65,9 +65,11 @@
     // Subpestañas: bajo "Recargas" van los JUEGOS (también los de tarjetas); bajo "Marcos" y "Nivel y reputación", los tipos.
     // Solo se muestran si hay más de un grupo. Se eligen igual que en la portada: tocas el juego y salen sus paquetes.
     var SUB_LABELS = {
-        frame_avatar: 'Marco de perfil', frame_banner: 'Marco de banner', avatar_photo: 'Foto de perfil', banner_photo: 'Foto de banner', background: 'Fondos',
+        frame_avatar: 'Marco de perfil', frame_banner: 'Marco de banner', avatar_photo: 'Fotos de perfil', banner_photo: 'Fotos de banner', background: 'Fondos',
         xp: 'Nivel', reputation: 'Reputación'
     };
+    // "Fotos" siempre muestra sus dos pestañas (Fotos de perfil y Fotos de banner), aunque una todavía no tenga artículos.
+    var FIXED_SUBS = { fotos: ['avatar_photo', 'banner_photo'] };
     var SUB_ICONS = { frame_avatar: '⭕', frame_banner: '🖼️', avatar_photo: '🧑', banner_photo: '🏞️', background: '🌄', xp: '⭐', reputation: '🏆' };
     var KIND_ORDER = ['frame_avatar', 'frame_banner', 'avatar_photo', 'banner_photo', 'background', 'xp', 'reputation'];
     var PREVIEW_KINDS = ['frame_avatar', 'frame_banner', 'avatar_photo', 'banner_photo', 'background'];
@@ -103,6 +105,14 @@
                 groups.push(seen[key]);
             }
             seen[key].count += 1;
+        });
+        (FIXED_SUBS[tab.key] || []).forEach(function (kind) {
+            if (seen[kind]) return;
+            seen[kind] = {
+                key: kind, count: 0, image: '', icon: SUB_ICONS[kind] || '', label: SUB_LABELS[kind] || kind,
+                priority: 0, order: KIND_ORDER.indexOf(kind)
+            };
+            groups.push(seen[kind]);
         });
         groups.sort(function (a, b) {
             return (a.priority - b.priority) || (a.order - b.order) || a.label.localeCompare(b.label);
@@ -307,7 +317,15 @@
             state.roulettes.forEach(function (r) { grid.appendChild(buildRouletteCard(r)); });
             return;
         }
-        visibleItems().forEach(function (item) { grid.appendChild(buildCard(item)); });
+        var shown = visibleItems();
+        if (!shown.length && state.items.length > 0) {
+            emptyEl.textContent = 'Todavía no hay artículos en esta sección.';
+            emptyEl.hidden = false;
+        } else if (state.items.length > 0) {
+            emptyEl.textContent = 'Todavía no hay artículos en la tienda. Vuelve pronto.';
+            emptyEl.hidden = true;
+        }
+        shown.forEach(function (item) { grid.appendChild(buildCard(item)); });
     }
 
     function renderAll() { renderHead(); renderTabs(); renderSubs(); renderGrid(); }
