@@ -589,6 +589,84 @@ def account_my_position(user):
     return {'position': stat.month_rank, 'total_units': stat.month_diamonds}
 
 
+# ───────────────────────── Ranking semanal de cuentas (compras de la semana, sin esperar al cierre del mes) ─────────────────────────
+def _account_period_totals(start_at, end_at):
+    """{user_id: puntos de compras} de las órdenes verificadas con cuenta entre dos fechas UTC."""
+    rate = top_points_per_dollar()
+    totals = defaultdict(int)
+    orders = (
+        Order.query
+        .filter(
+            Order.account_user_id.isnot(None),
+            Order.status.in_(['approved', 'completed']),
+            or_(Order.payment_method.is_(None), Order.payment_method != 'prize'),
+            Order.created_at >= start_at, Order.created_at < end_at,
+        )
+        .all()
+    )
+    for order in orders:
+        if not order.account_user_id:
+            continue
+        points = order_points(order, rate)
+        if points > 0:
+            totals[order.account_user_id] += points
+    return totals
+
+
+def account_period_candidates(start_at, end_at):
+    """Cuentas que pueden salir en el ranking semanal y compraron en el período, [(puntos, cuenta)] de más a menos."""
+    totals = _account_period_totals(start_at, end_at)
+    if not totals:
+        return []
+    candidates = []
+    users = User.query.filter(
+        User.id.in_(list(totals.keys())), User.account_kind.in_(ACCOUNT_KINDS), User.is_active.is_(True),
+    ).all()
+    for user in users:
+        if not user.has_chosen_username:
+            continue
+        profile = UserProfile.query.filter_by(user_id=user.id).first()
+        if not _eligible(profile, user):
+            continue
+        total = int(totals.get(user.id, 0))
+        if total > 0:
+            candidates.append((total, user))
+    candidates.sort(key=lambda item: (-item[0], item[1].id))
+    return candidates
+
+
+def account_period_ranking(start_at, end_at, limit=ACCOUNT_RANKING_SIZE, reveal=False):
+    """Top de cuentas de un período (semanal): misma forma que account_month_ranking."""
+    from .profiles import media_url_path
+
+    rows = []
+    for total, user in account_period_candidates(start_at, end_at):
+        if len(rows) >= limit:
+            break
+        profile = UserProfile.query.filter_by(user_id=user.id).first()
+        shows = reveal or profile is None or profile.show_stats is not False
+        rows.append({
+            'position': len(rows) + 1, 'user_id': user.id, 'name': _shown_name(user, profile), 'handle': user.username,
+            'avatar': (media_url_path(effective_avatar_path(profile)) or '') if profile else '',
+            'total_units': int(total) if shows else None,
+        })
+    return rows
+
+
+def account_period_my_position(user, start_at, end_at):
+    """{'position', 'total_units'} de la cuenta en el ranking semanal, o None si no entra."""
+    if not is_account_user(user):
+        return None
+    profile = UserProfile.query.filter_by(user_id=user.id).first()
+    if not _eligible(profile, user) or not user.has_chosen_username:
+        return None
+    candidates = account_period_candidates(start_at, end_at)
+    for position, (total, candidate) in enumerate(candidates, start=1):
+        if candidate.id == user.id:
+            return {'position': position, 'total_units': int(total)}
+    return None
+
+
 def _account_ranking_query_any_month():
     """Cuentas con puntos de nivel, activas y que permiten salir en rankings (misma regla que el Top de perfiles); no piden recargas este mes."""
     return (

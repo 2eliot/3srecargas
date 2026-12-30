@@ -180,11 +180,24 @@ def _serialize_archive_entry(row, include_private=False, emails=None):
     return payload
 
 
+def _archive_period_label(row):
+    """Etiqueta visible de un período archivado: mes ('11/2026') o semana ('Semana del 01/01 al 10/01/2027')."""
+    if (row.period_type or 'month') == 'week' and row.period_start:
+        end_date = row.period_end or (row.period_start + timedelta(days=7))
+        return RB.weekly_period_label(row.period_start, end_date)
+    if row.period_start:
+        return f'{row.period_start.month:02d}/{row.period_start.year}'
+    return f'{row.month:02d}/{row.year}'
+
+
 def _get_archive_history_payload(ranking_key, include_private=False, limit=None):
     archive_rows = (
         RankingArchive.query
         .filter_by(ranking_key=ranking_key)
-        .order_by(RankingArchive.year.desc(), RankingArchive.month.desc(), RankingArchive.position.asc())
+        .order_by(
+            RankingArchive.year.desc(), RankingArchive.period_start.desc(),
+            RankingArchive.month.desc(), RankingArchive.position.asc(),
+        )
         .all()
     )
     if not archive_rows:
@@ -201,15 +214,22 @@ def _get_archive_history_payload(ranking_key, include_private=False, limit=None)
     current_group_key = None
 
     for row in archive_rows:
-        group_key = (row.year, row.month)
+        period_type = (row.period_type or 'month').strip().lower()
+        if period_type == 'week':
+            group_key = ('week', row.period_start or (row.year, row.month))
+        else:
+            group_key = ('month', row.year, row.month)
         if current_group_key != group_key:
             if limit and len(periods) >= limit:
                 break
             current_group_key = group_key
             current_group = {
-                'label': f'{row.month:02d}/{row.year}',
+                'label': _archive_period_label(row),
+                'period_type': period_type,
                 'year': row.year,
-                'month': row.month,
+                'month': row.month if period_type != 'week' else 0,
+                'period_start': row.period_start.isoformat() if row.period_start else '',
+                'period_end': row.period_end.isoformat() if row.period_end else '',
                 'game_name': row.game_name,
                 'entries': [],
             }
@@ -225,6 +245,7 @@ def backfill_ranking_archives_if_needed():
     incomplete_rows = (
         RankingArchive.query
         .filter(RankingArchive.user_id.is_(None))
+        .filter(or_(RankingArchive.period_type.is_(None), RankingArchive.period_type == 'month'))
         .filter(
             or_(
                 RankingArchive.player_id.is_(None),
@@ -286,6 +307,8 @@ def _build_ranking_payload(board, target_date=None):
     """Ranking de IDs de un juego (el de siempre) tal como lo ve la tienda."""
     game = board.game
     places = RB.places(board)
+    period = RB.period_range_for_board(board, target_date=target_date)
+    cadence = period['cadence']
 
     payload = {
         'key': board.key,
@@ -299,15 +322,24 @@ def _build_ranking_payload(board, target_date=None):
         'reward_ladder': [],
         'current_position': None,
         'previous_winners': None,
-        'prize_note': f'Se muestran {RB.PUBLIC_SIZE} posiciones, pero solo el Top {places} recibe premio al cerrar el mes.',
+        'cadence': cadence,
+        'cadence_label': 'Semanal' if cadence == 'weekly' else 'Mensual',
+        'period_label': period['label'],
+        'period_start': period['start_date'].isoformat(),
+        'period_end': period['end_date'].isoformat(),
+        'prize_note': (
+            f'Se muestran {RB.PUBLIC_SIZE} posiciones, pero solo el Top {places} recibe premio cada semana.'
+            if cadence == 'weekly' else
+            f'Se muestran {RB.PUBLIC_SIZE} posiciones, pero solo el Top {places} recibe premio al cerrar el mes.'
+        ),
     }
 
     if game is None:
         return payload
 
-    entries = _get_ranking_entries_cached(game.id, target_date=target_date)
-    payload['reward_ladder'] = RB.ladder(board)
-    prizes = RB.prize_map(board)
+    entries = RB.entries_for_board_cached(board, target_date=target_date)
+    payload['reward_ladder'] = RB.ladder(board, cadence)
+    prizes = RB.prize_map(board, cadence)
 
     # El ranking mensual de juegos es solo por ID: no muestra fotos de perfil ni enlaces a perfiles (las cuentas son independientes de los IDs).
     for index, entry in enumerate(entries[:RB.PUBLIC_SIZE], start=1):
@@ -330,45 +362,66 @@ def _build_ranking_payload(board, target_date=None):
 
 
 def _public_account_winners(board, limit=3):
-    """Ganadores del mes pasado de un ranking de cuentas o de niveles: {'label', 'entries': [{'position', 'name', 'handle', 'prize_label'}]} o None.
-    Solo cuentas con perfil visible (las que se pueden abrir)."""
+    """Ganadores del último período archivado (mes o semana) de un ranking de cuentas o de niveles:
+    {'label', 'entries': [{'position', 'name', 'handle', 'prize_label'}]} o None. Solo cuentas con perfil visible."""
     from ..utils import profile_social as PS
 
-    key = PS.prev_month_key(PS.month_key_now())
-    rows = (
+    latest = (
         RankingArchive.query
-        .filter_by(ranking_key=board.key, year=int(key[:4]), month=int(key[5:7]))
+        .filter_by(ranking_key=board.key)
         .filter(RankingArchive.user_id.isnot(None))
-        .order_by(RankingArchive.position.asc())
-        .all()
+        .order_by(RankingArchive.year.desc(), RankingArchive.period_start.desc(), RankingArchive.month.desc(), RankingArchive.id.desc())
+        .first()
     )
+    if latest is None:
+        return None
+    query = RankingArchive.query.filter_by(ranking_key=board.key).filter(RankingArchive.user_id.isnot(None))
+    if (latest.period_type or 'month') == 'week':
+        label = _archive_period_label(latest)
+        if latest.period_start:
+            query = query.filter(RankingArchive.period_type == 'week', RankingArchive.period_start == latest.period_start)
+        else:
+            query = query.filter(RankingArchive.year == latest.year, RankingArchive.month == latest.month)
+    else:
+        label = PS.month_label(f'{latest.year:04d}-{latest.month:02d}') if 1 <= int(latest.month or 0) <= 12 else _archive_period_label(latest)
+        query = query.filter(RankingArchive.period_type == 'month', RankingArchive.year == latest.year, RankingArchive.month == latest.month)
+    rows = query.order_by(RankingArchive.position.asc()).all()
     entries = []
     for row in rows:
         user = db.session.get(User, row.user_id)
         profile = UserProfile.query.filter_by(user_id=user.id).first() if user is not None else None
         if user is None or not PS._eligible(profile, user) or not user.has_chosen_username:
             continue
-        label = row.prize_label if (row.prize_label and row.prize_label != 'Sin premio') else ''
-        entries.append({'position': row.position, 'name': PS._shown_name(user, profile), 'handle': user.username, 'prize_label': label})
+        prize_text = row.prize_label if (row.prize_label and row.prize_label != 'Sin premio') else ''
+        entries.append({'position': row.position, 'name': PS._shown_name(user, profile), 'handle': user.username, 'prize_label': prize_text})
         if len(entries) >= limit:
             break
-    return {'label': PS.month_label(key), 'entries': entries} if entries else None
+    return {'label': label, 'entries': entries} if entries else None
 
 
 def _build_account_board_payload(board):
-    """Ranking de CUENTAS (las que más recargan) o de NIVELES, tal como lo ve la tienda. Los premios se entregan al cerrar el mes."""
+    """Ranking de CUENTAS (las que más recargan) o de NIVELES, tal como lo ve la tienda. Los premios se entregan al cerrar el período."""
     from ..utils import profile_social as PS
     from ..utils.auth_accounts import is_account_user
 
     levels = board.kind == 'levels'
+    period = RB.period_range_for_board(board)
+    cadence = period['cadence']
     payload = {
         'key': board.key, 'kind': 'levels' if levels else 'accounts', 'label': board.name, 'units_label': RB.units_label(board), 'enabled': True,
-        'entries': [], 'reward_ladder': RB.ladder(board), 'current_position': None, 'previous_winners': None,
+        'entries': [], 'reward_ladder': RB.ladder(board, cadence), 'current_position': None, 'previous_winners': None,
+        'cadence': cadence, 'cadence_label': 'Semanal' if cadence == 'weekly' else 'Mensual',
+        'period_label': period['label'], 'period_start': period['start_date'].isoformat(), 'period_end': period['end_date'].isoformat(),
         'viewer': {'logged_in': False, 'is_account': False},
     }
     try:
         PS.ensure_fresh(PS.STATS_FALLBACK_MINUTES)   # el recálculo normal lo hace el proceso de fondo; aquí solo la red de seguridad
-        rows = PS.level_ranking() if levels else PS.account_month_ranking()
+        if levels:
+            rows = PS.level_ranking()
+        elif cadence == 'weekly':
+            rows = PS.account_period_ranking(period['start_at'], period['end_at'])
+        else:
+            rows = PS.account_month_ranking()
         viewer = current_user if (has_request_context() and current_user.is_authenticated) else None
         for r in rows:
             entry = {'position': r['position'], 'name': r['name'], 'handle': r['handle'], 'avatar': r['avatar'], 'total_units': r['total_units']}
@@ -377,7 +430,12 @@ def _build_account_board_payload(board):
             payload['entries'].append(entry)
         payload['viewer'] = {'logged_in': viewer is not None, 'is_account': is_account_user(viewer)}
         if viewer is not None:
-            payload['current_position'] = PS.level_my_position(viewer) if levels else PS.account_my_position(viewer)
+            if levels:
+                payload['current_position'] = PS.level_my_position(viewer)
+            elif cadence == 'weekly':
+                payload['current_position'] = PS.account_period_my_position(viewer, period['start_at'], period['end_at'])
+            else:
+                payload['current_position'] = PS.account_my_position(viewer)
         payload['previous_winners'] = _public_account_winners(board)
     except Exception:
         db.session.rollback()
@@ -406,9 +464,11 @@ def has_visible_public_rankings(target_date=None):
 
 
 def archive_previous_month_rankings_if_needed():
-    """Al empezar un mes cierra el anterior de cada ranking encendido: archiva a los ganadores y entrega los premios automáticos."""
+    """Cierra los períodos vencidos de cada ranking encendido: el mes anterior de los mensuales
+    y la semana anterior de los semanales (lunes a las 12:00 de Venezuela)."""
     backfill_ranking_archives_if_needed()
     RB.close_previous_month_if_needed()
+    RB.close_due_weeks_if_needed()
 
 
 @main_bp.route('/')

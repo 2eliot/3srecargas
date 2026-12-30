@@ -684,6 +684,12 @@ class RankingArchive(db.Model):
     ranking_key = db.Column(db.String(50), nullable=False)
     year = db.Column(db.Integer, nullable=False)
     month = db.Column(db.Integer, nullable=False)
+    # 'month' = cierre mensual (year/month reales); 'week' = cierre semanal (year/año del período;
+    # month guarda un número interno >1000 para no chocar con el UNIQUE viejo y period_start/end
+    # tienen las fechas reales del período).
+    period_type = db.Column(db.String(10), nullable=False, default='month', server_default='month')
+    period_start = db.Column(db.Date, nullable=True)
+    period_end = db.Column(db.Date, nullable=True)
     position = db.Column(db.Integer, nullable=False)
     game_name = db.Column(db.String(100), nullable=False)
     player_id = db.Column(db.String(100))
@@ -721,6 +727,10 @@ class RankingBoard(db.Model):
     prize_places = db.Column(db.Integer, default=5)
     # Primer mes ('AAAA-MM') que este ranking puede pagar: se pone al crearlo o encenderlo. Vacío = sin límite (los rankings que ya existían).
     pays_from = db.Column(db.String(7), nullable=True)
+    # 'monthly' = ranking del mes (el de siempre); 'weekly' = ranking semanal (cierra todos los lunes a las 12:00 de Venezuela).
+    # weekly_from ('AAAA-MM-DD') es la fecha desde la que empieza a contar como semanal; antes de esa fecha sigue siendo mensual.
+    cadence = db.Column(db.String(10), nullable=False, default='monthly', server_default='monthly')
+    weekly_from = db.Column(db.String(10), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     game = db.relationship('Game')
@@ -728,7 +738,8 @@ class RankingBoard(db.Model):
 
 
 class RankingBoardPrize(db.Model):
-    """Premio de un puesto de un ranking: nada, un paquete (se entrega al ID ganador), puntos de la tienda o un texto libre (lo entrega el dueño)."""
+    """Premio de un puesto de un ranking: nada, un paquete (se entrega al ID ganador), puntos de la tienda o un texto libre (lo entrega el dueño).
+    Las columnas normales son el premio mensual (el de siempre, para cerrar diciembre y el histórico) y las weekly_* el semanal."""
     __tablename__ = 'ranking_board_prizes'
     id = db.Column(db.Integer, primary_key=True)
     board_id = db.Column(db.Integer, db.ForeignKey('ranking_boards.id'), nullable=False, index=True)
@@ -738,8 +749,14 @@ class RankingBoardPrize(db.Model):
     points = db.Column(db.Integer, default=0)
     text = db.Column(db.String(120), default='')
     auto = db.Column(db.Boolean, default=False)
+    weekly_prize_type = db.Column(db.String(10), nullable=False, default='none', server_default='none')
+    weekly_package_id = db.Column(db.Integer, db.ForeignKey('packages.id'), nullable=True)
+    weekly_points = db.Column(db.Integer, default=0)
+    weekly_text = db.Column(db.String(120), default='')
+    weekly_auto = db.Column(db.Boolean, default=False)
 
-    package = db.relationship('Package')
+    package = db.relationship('Package', foreign_keys=[package_id])
+    weekly_package = db.relationship('Package', foreign_keys=[weekly_package_id])
 
     __table_args__ = (
         db.UniqueConstraint('board_id', 'position', name='uq_ranking_board_prize_position'),

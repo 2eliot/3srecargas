@@ -355,6 +355,22 @@ body.modal-open {
     box-shadow: 0 0 0 3px rgba(255,45,85,.16);
 }
 
+.ranking-period-badge {
+    display: flex;
+    width: fit-content;
+    max-width: 100%;
+    margin: -8px 0 12px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: rgba(255,255,255,.08);
+    border: 1px solid rgba(255,255,255,.18);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 800;
+    line-height: 1.25;
+    letter-spacing: .02em;
+}
+
 .ranking-show-more-btn {
     display: block;
     width: 100%;

@@ -5,15 +5,16 @@
 {% block content %}
 {#- ───── Cómo funciona ───── -#}
 <div class="admin-card">
-    <div class="card-header"><h3>Rankings mensuales</h3></div>
+    <div class="card-header"><h3>Rankings</h3></div>
     <div style="padding:0 20px 20px;">
-        <p class="form-hint" style="margin:0 0 8px;">Aquí creas los rankings que quieras y les pones premio a cada puesto. Hay tres tipos:</p>
+        <p class="form-hint" style="margin:0 0 8px;">Aquí creas los rankings que quieras y les pones premio a cada puesto. Cada ranking puede ser <b>mensual</b> o <b>semanal</b>. Hay tres tipos:</p>
         <ul class="form-hint" style="margin:0 0 8px 18px;padding:0;line-height:1.6;">
-            <li><b>Por juego</b>: los IDs que más recargaron ese mes en un juego (Free Fire, Blood Strike, Mobile Legends...). El premio puede ser un <b>paquete</b> o <b>puntos de la tienda</b> que se le entregan al ID ganador.</li>
+            <li><b>Por juego</b>: los IDs que más recargaron en el período en un juego (Free Fire, Blood Strike, Mobile Legends...). El premio puede ser un <b>paquete</b> o <b>puntos de la tienda</b> que se le entregan al ID ganador.</li>
             <li><b>Cuentas que más recargan</b>: las cuentas (perfiles) que más recargaron con su sesión abierta. El premio puede ser <b>puntos para el perfil</b> o un texto que tú entregas.</li>
             <li><b>Perfiles por nivel</b>: las cuentas con más nivel. Mismos premios que el anterior.</li>
         </ul>
-        <p class="form-hint" style="margin:0;">Cuando empieza un mes nuevo se cierra el anterior: se guardan los ganadores y los premios marcados como <b>automático</b> se entregan solos. Un perfil no gana puntos recargando: solo por el premio de un ranking o porque tú se los pones en <b>Cuentas → su perfil → Puntos del perfil</b>. Para usarlos, el dueño del perfil los pasa a un ID desde "Canjear puntos".</p>
+        <p class="form-hint" style="margin:0 0 8px;">Los <b>mensuales</b> cierran al empezar el mes siguiente. Los <b>semanales</b> cuentan de lunes a domingo y cierran <b>todos los lunes a las 12:00 (hora de Venezuela)</b>; si un ranking semanal empieza a mitad de semana la primera vez, la primera semana termina el primer lunes con al menos 7 días completos.</p>
+        <p class="form-hint" style="margin:0;">Al cerrar un período se guardan los ganadores en “Ganadores archivados” y los premios marcados como <b>automático</b> se entregan solos. Un perfil no gana puntos recargando: solo por el premio de un ranking o porque tú se los pones en <b>Cuentas → su perfil → Puntos del perfil</b>. Para usarlos, el dueño del perfil los pasa a un ID desde "Canjear puntos".</p>
     </div>
 </div>
 
@@ -30,6 +31,12 @@
                 <label for="newBoardKind">Tipo de ranking</label>
                 <select id="newBoardKind" name="kind">
                     {% for key, info in kinds.items() %}<option value="{{ key }}">{{ info.label }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="form-group">
+                <label for="newBoardCadence">Período</label>
+                <select id="newBoardCadence" name="cadence">
+                    {% for key, label in cadences.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}
                 </select>
             </div>
             <div class="form-group" id="newBoardGameGroup">
@@ -52,7 +59,7 @@
         <summary class="settings-section-summary" style="padding:14px 20px;">
             <h3 style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0;">
                 {{ view.name }}
-                <small style="opacity:.6;font-weight:600;">{{ kinds[board.kind].short }}{% if board.kind == 'game' and board.game %} · {{ board.game.name }}{% endif %}</small>
+                <small style="opacity:.6;font-weight:600;">{{ view.cadence_label }} · {{ kinds[board.kind].short }}{% if board.kind == 'game' and board.game %} · {{ board.game.name }}{% endif %}</small>
                 {% if board.enabled %}<span class="badge badge-active">Se ve en la tienda</span>{% else %}<span class="badge badge-inactive">Apagado</span>{% endif %}
             </h3>
             <span class="settings-chevron">▾</span>
@@ -87,8 +94,21 @@
                         {% for n in range(1, max_places + 1) %}<option value="{{ n }}" {% if view.places|string == n|string %}selected{% endif %}>Top {{ n }}</option>{% endfor %}
                     </select>
                 </div>
+                <div class="form-group">
+                    <label for="bc{{ board.id }}">Período del ranking</label>
+                    <select id="bc{{ board.id }}" name="cadence" class="board-cadence">
+                        {% for key, label in cadences.items() %}<option value="{{ key }}" {% if view.cadence == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label for="bw{{ board.id }}">Si es semanal, cuenta desde (fecha)</label>
+                    <input type="date" id="bw{{ board.id }}" name="weekly_from" value="{{ view.weekly_from }}">
+                </div>
             </div>
 
+            <p class="form-hint" style="margin:6px 0 4px;">
+                Los premios de esta tabla son los del período elegido arriba (<b>Mensual</b> o <b>Semanal</b>): al cambiar de período y guardar se editan los premios de ese período, sin tocar los del otro.
+            </p>
             <p class="form-hint" style="margin:6px 0 10px;">
                 {% if board.kind == 'game' %}
                 Premio de cada puesto: un <b>paquete</b> de ese juego o <b>puntos</b> (se le entregan al ID ganador si marcas "Automático"), o un <b>texto</b> que tú entregas a mano.
@@ -138,7 +158,7 @@
     <div class="card-header card-header-inline">
         <div>
             <h3>Ganadores Provisionales</h3>
-            <p class="form-hint">Monitorea el top actual del mes en tiempo real y revisa el histórico archivado de ganadores (y cómo se entregó cada premio) desde el mismo panel.</p>
+            <p class="form-hint">Monitorea el top actual del período (mes o semana) en tiempo real y revisa el histórico archivado de ganadores (y cómo se entregó cada premio) desde el mismo panel.</p>
         </div>
         <span class="badge badge-active" id="rankingAdminSyncStatus">Cargando...</span>
     </div>
@@ -345,7 +365,7 @@
             setStatus('No hay rankings activos configurados en este momento.', false);
             return;
         }
-        metaEl.textContent = 'Mes ' + (item.month_label || '') + ' · ' + item.game_name + ' · ' + String(item.total_players || 0) + ' participante(s) · Actualizado ' + (state.generatedAt || '');
+        metaEl.textContent = (item.cadence_label || 'Mensual') + ' · ' + (item.period_label || item.month_label || '') + ' · ' + item.game_name + ' · ' + String(item.total_players || 0) + ' participante(s) · Actualizado ' + (state.generatedAt || '');
         var isGame = item.kind === 'game';
         var html = '<div class="table-wrap"><table class="admin-table ranking-admin-table"><thead><tr><th>Puesto</th><th>' + (isGame ? 'Jugador' : 'Perfil') + '</th><th>' + (isGame ? 'ID' : 'Usuario / correo') + '</th><th>' + escHtml(item.units_label || 'Total') + '</th><th>Premio</th></tr></thead><tbody>';
         if (item.leaders && item.leaders.length) {
@@ -360,7 +380,7 @@
                 '</tr>';
             });
         } else {
-            html += '<tr><td colspan="5" class="empty-row">Todavía no hay participantes para este ranking en el mes actual.</td></tr>';
+            html += '<tr><td colspan="5" class="empty-row">Todavía no hay participantes para este ranking en el período actual.</td></tr>';
         }
         html += '</tbody></table></div>';
         html += renderArchiveHistory(item);

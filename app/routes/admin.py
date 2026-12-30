@@ -4434,24 +4434,29 @@ def payment_method_delete(method_id):
 # ─── Settings ────────────────────────────────────────────────────────────────
 
 def _build_admin_rankings_payload():
-    """"Ganadores provisionales" del admin: de cada ranking encendido, el top actual del mes (con los datos completos) y los meses ya archivados."""
+    """"Ganadores provisionales" del admin: de cada ranking encendido, el top actual del período
+    (mes o semana, con los datos completos) y los períodos ya archivados."""
     from .main import _get_archive_history_payload, _get_previous_archive_payload
     from ..utils import ranking_boards as RB
 
-    month_label = now_ve().strftime('%m/%Y')
     rankings = []
 
     for board in RB.enabled_boards():
         game = board.game if board.kind == 'game' else None
         enabled = board.kind != 'game' or game is not None
-        prizes = RB.prize_map(board)
+        period = RB.period_range_for_board(board)
+        cadence = period['cadence']
+        prizes = RB.prize_map(board, cadence)
         places = RB.places(board)
         item = {
             'key': board.key,
             'kind': board.kind,
             'label': board.name,
             'units_label': RB.units_label(board),
-            'month_label': month_label,
+            'period_label': period['label'],
+            'month_label': period['label'],
+            'cadence': cadence,
+            'cadence_label': 'Semanal' if cadence == 'weekly' else 'Mensual',
             'enabled': enabled,
             'game_id': game.id if game else None,
             'game_name': game.name if game else board.name,
@@ -4462,7 +4467,7 @@ def _build_admin_rankings_payload():
         }
 
         if enabled and board.kind == 'game':
-            entries = RB.game_entries(game.id)
+            entries = RB.entries_for_board(board)
             item['total_players'] = len(entries)
             for index, entry in enumerate(entries[:10], start=1):
                 label = RB.prize_label(prizes.get(index)) if index <= places else ''
@@ -4477,7 +4482,12 @@ def _build_admin_rankings_payload():
                     'is_prize_eligible': index <= places,
                 })
         elif enabled:
-            rows = profile_social.level_ranking(limit=10, reveal=True) if board.kind == 'levels' else profile_social.account_month_ranking(limit=10, reveal=True)
+            if board.kind == 'levels':
+                rows = profile_social.level_ranking(limit=10, reveal=True)
+            elif cadence == 'weekly':
+                rows = profile_social.account_period_ranking(period['start_at'], period['end_at'], limit=10, reveal=True)
+            else:
+                rows = profile_social.account_month_ranking(limit=10, reveal=True)
             item['total_players'] = len(rows)
             for row in rows:
                 index = row['position']
@@ -4504,7 +4514,9 @@ def _board_view(board, form=None):
     """Un ranking tal como se pinta en el formulario: lo guardado o, si no se pudo guardar, lo que el administrador acababa de escribir."""
     from ..utils import ranking_boards as RB
 
-    prizes = RB.prize_map(board)
+    form_cadence = (form.get('cadence') or '').strip().lower() if form is not None else ''
+    cadence = RB.normalize_cadence(form_cadence if form_cadence in RB.CADENCES else RB.board_cadence_setting(board))
+    prizes = RB.prize_map(board, cadence)
     rows = []
     for position in range(1, RB.MAX_PLACES + 1):
         if form is not None:
@@ -4526,10 +4538,14 @@ def _board_view(board, form=None):
             'board': board, 'name': form.get('name') or board.name, 'units_label': form.get('units_label') or RB.units_label(board),
             'enabled': form.get('enabled') in ('1', 'on', 'true'), 'game_id': form.get('game_id') or str(board.game_id or ''),
             'places': places, 'rows': rows,
+            'cadence': cadence, 'cadence_label': RB.CADENCES.get(cadence, 'Mensual'),
+            'weekly_from': (form.get('weekly_from') or board.weekly_from or '').strip(),
         }
     return {
         'board': board, 'name': board.name, 'units_label': RB.units_label(board), 'enabled': bool(board.enabled),
         'game_id': str(board.game_id or ''), 'places': RB.places(board), 'rows': rows,
+        'cadence': cadence, 'cadence_label': RB.CADENCES.get(cadence, 'Mensual'),
+        'weekly_from': (board.weekly_from or '').strip(),
     }
 
 
@@ -4546,8 +4562,8 @@ def _rankings_page(form_board=None, form=None):
     ]
     return render_template(
         'admin/rankings.html', boards=views, games=games, packages_by_game=packages_by_game, kinds=RB.KINDS, prize_type_labels=RB.PRIZE_TYPE_LABELS,
-        prize_types=RB.PRIZE_TYPES, max_places=RB.MAX_PLACES, text_max=RB.TEXT_MAX, name_max=RB.NAME_MAX, units_max=RB.UNITS_MAX,
-        points_max=RB.POINTS_MAX, max_boards=RB.MAX_BOARDS,
+        prize_types=RB.PRIZE_TYPES, cadences=RB.CADENCES, max_places=RB.MAX_PLACES, text_max=RB.TEXT_MAX, name_max=RB.NAME_MAX,
+        units_max=RB.UNITS_MAX, points_max=RB.POINTS_MAX, max_boards=RB.MAX_BOARDS,
     )
 
 
@@ -4562,7 +4578,10 @@ def rankings():
 def ranking_create():
     from ..utils import ranking_boards as RB
 
-    board, error = RB.create_board(request.form.get('name'), (request.form.get('kind') or '').strip(), request.form.get('game_id'))
+    board, error = RB.create_board(
+        request.form.get('name'), (request.form.get('kind') or '').strip(), request.form.get('game_id'),
+        request.form.get('cadence') or 'monthly',
+    )
     if error:
         db.session.rollback()
         flash(error, 'danger')

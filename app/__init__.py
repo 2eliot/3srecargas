@@ -652,6 +652,7 @@ def create_app(config_class=Config):
         _ensure_order_client_columns()
         _ensure_ranking_archive_columns()
         _ensure_ranking_board_columns()
+        _ensure_ranking_weekly_columns()
         _ensure_revendedores_mapping_columns()
         _ensure_binance_columns()
         _ensure_support_columns()
@@ -1562,6 +1563,80 @@ def _ensure_ranking_board_columns():
         if rows and 'pays_from' not in {r[1] for r in rows}:
             db.session.execute(text('ALTER TABLE ranking_boards ADD COLUMN pays_from VARCHAR(7)'))
             db.session.commit()
+    except Exception:
+        db.session.rollback()
+
+
+def _ensure_ranking_weekly_columns():
+    """Columnas del ranking semanal (cadencia, fecha de inicio y premios semanales aparte de los mensuales)
+    y período real de los ganadores archivados. Las filas viejas quedan como mensuales."""
+    from datetime import date
+
+    try:
+        if db.engine.dialect.name == 'postgresql':
+            _ensure_postgres_columns('ranking_boards', [
+                "cadence VARCHAR(10) DEFAULT 'monthly'",
+                'weekly_from VARCHAR(10)',
+            ])
+            _ensure_postgres_columns('ranking_board_prizes', [
+                "weekly_prize_type VARCHAR(10) DEFAULT 'none'",
+                'weekly_package_id INTEGER',
+                'weekly_points INTEGER DEFAULT 0',
+                "weekly_text VARCHAR(120) DEFAULT ''",
+                'weekly_auto BOOLEAN DEFAULT FALSE',
+            ])
+            _ensure_postgres_columns('ranking_archives', [
+                "period_type VARCHAR(10) DEFAULT 'month'",
+                'period_start DATE',
+                'period_end DATE',
+            ])
+        elif db.engine.dialect.name == 'sqlite':
+            def _sqlite_add(table, columns):
+                rows = db.session.execute(text(f'PRAGMA table_info({table})')).fetchall()
+                existing = {r[1] for r in rows}
+                if not rows:
+                    return
+                for name, ddl in columns:
+                    if name not in existing:
+                        db.session.execute(text(f'ALTER TABLE {table} ADD COLUMN {ddl}'))
+
+            _sqlite_add('ranking_boards', [
+                ('cadence', "cadence VARCHAR(10) DEFAULT 'monthly'"),
+                ('weekly_from', 'weekly_from VARCHAR(10)'),
+            ])
+            _sqlite_add('ranking_board_prizes', [
+                ('weekly_prize_type', "weekly_prize_type VARCHAR(10) DEFAULT 'none'"),
+                ('weekly_package_id', 'weekly_package_id INTEGER'),
+                ('weekly_points', 'weekly_points INTEGER DEFAULT 0'),
+                ('weekly_text', "weekly_text VARCHAR(120) DEFAULT ''"),
+                ('weekly_auto', 'weekly_auto BOOLEAN DEFAULT 0'),
+            ])
+            _sqlite_add('ranking_archives', [
+                ('period_type', "period_type VARCHAR(10) DEFAULT 'month'"),
+                ('period_start', 'period_start DATE'),
+                ('period_end', 'period_end DATE'),
+            ])
+
+        db.session.execute(text("UPDATE ranking_boards SET cadence='monthly' WHERE cadence IS NULL OR cadence=''"))
+        db.session.execute(text("UPDATE ranking_board_prizes SET weekly_prize_type='none' WHERE weekly_prize_type IS NULL OR weekly_prize_type=''"))
+        db.session.execute(text("UPDATE ranking_archives SET period_type='month' WHERE period_type IS NULL OR period_type=''"))
+        rows = db.session.execute(text(
+            'SELECT id, year, month FROM ranking_archives WHERE period_start IS NULL OR period_end IS NULL'
+        )).fetchall()
+        for row_id, year, month in rows:
+            try:
+                y, m = int(year), int(month)
+                if m < 1 or m > 12:
+                    continue
+                start = date(y, m, 1)
+                end = date(y + (1 if m == 12 else 0), 1 if m == 12 else m + 1, 1)
+            except (TypeError, ValueError):
+                continue
+            db.session.execute(
+                text('UPDATE ranking_archives SET period_start=:start_at, period_end=:end_at WHERE id=:id'),
+                {'start_at': start, 'end_at': end, 'id': row_id},
+            )
+        db.session.commit()
     except Exception:
         db.session.rollback()
 

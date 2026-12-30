@@ -462,6 +462,16 @@ window.nxDebug = function () {};
         return !!isPrizeEligible || /^premio/i.test(String(prizeLabel || ''));
     }
 
+    function rankingIsWeekly(item) {
+        return !!item && item.cadence === 'weekly';
+    }
+
+    function rankingPeriodBadgeHtml(item) {
+        if (!item || !item.period_label) return '';
+        var cadenceLabel = item.cadence_label || (rankingIsWeekly(item) ? 'Semanal' : 'Mensual');
+        return '<div class="ranking-period-badge">' + escHtml(cadenceLabel + ' · ' + item.period_label) + '</div>';
+    }
+
     function getRankingLookupParams() {
         var playerIdInput = document.getElementById('playerId');
         var lookupIdentifier = playerIdInput ? String(playerIdInput.value || '').trim() : '';
@@ -634,12 +644,15 @@ window.nxDebug = function () {};
 
         html += rankingLadderHtml(item.reward_ladder);
 
-        html += '<div class="ranking-main-card"><div class="ranking-live-chip">LIVE</div>';
+        var weeklyPeriod = rankingIsWeekly(item);
+        var periodWord = weeklyPeriod ? 'esta semana' : 'este mes';
+
+        html += '<div class="ranking-main-card"><div class="ranking-live-chip">LIVE</div>' + rankingPeriodBadgeHtml(item);
 
         if (!entries.length) {
             html += '<div class="ranking-empty">' + (isLevels
                 ? 'Todavía nadie tiene puntos de nivel. ¡Sé el primero!'
-                : 'Todavía nadie recargó con su cuenta este mes. ¡Sé el primero!') + '</div>';
+                : 'Todavía nadie recargó con su cuenta ' + periodWord + '. ¡Sé el primero!') + '</div>';
         } else {
             var byPosition = {};
             entries.forEach(function (entry) { byPosition[entry.position] = entry; });
@@ -689,7 +702,7 @@ window.nxDebug = function () {};
         if (item.previous_winners && item.previous_winners.entries && item.previous_winners.entries.length) {
             html +=
                 '<div class="ranking-archive-card">' +
-                    '<div class="ranking-archive-title">Ganadores de ' + escHtml(item.previous_winners.label || 'el mes pasado') + '</div>' +
+                    '<div class="ranking-archive-title">Ganadores de ' + escHtml(item.previous_winners.label || (weeklyPeriod ? 'la semana pasada' : 'el mes pasado')) + '</div>' +
                     '<div class="ranking-archive-list">';
             item.previous_winners.entries.forEach(function (entry) {
                 html +=
@@ -716,7 +729,7 @@ window.nxDebug = function () {};
                     '<div class="ranking-current-title">Tu posición actual</div>' +
                     '<div class="ranking-current-hint">' + (isLevels
                         ? 'Aún no estás en el ranking. Suma puntos de nivel con tu cuenta. Para salir aquí tu perfil debe ser público y tener encendido "Aparecer en el Top y en el Ranking" (en Personalizar mi perfil).'
-                        : 'Aún no estás en el ranking. Recarga con tu cuenta este mes. Para salir aquí tu perfil debe ser público y tener encendido "Aparecer en el Top y en el Ranking" (en Personalizar mi perfil).') + '</div>' +
+                        : 'Aún no estás en el ranking. Recarga con tu cuenta ' + periodWord + '. Para salir aquí tu perfil debe ser público y tener encendido "Aparecer en el Top y en el Ranking" (en Personalizar mi perfil).') + '</div>' +
                 '</div>';
         } else {
             html +=
@@ -724,7 +737,7 @@ window.nxDebug = function () {};
                     '<div class="ranking-current-title">¿Quieres entrar al ranking?</div>' +
                     '<div class="ranking-current-hint">' + (isLevels
                         ? 'Crea tu cuenta gratis y sube de nivel: tus compras, misiones y logros suman puntos para este ranking.'
-                        : 'Crea tu cuenta gratis y recarga con ella: tus compras del mes cuentan para este ranking.') + '</div>' +
+                        : 'Crea tu cuenta gratis y recarga con ella: tus compras de ' + (weeklyPeriod ? 'la semana' : 'el mes') + ' cuentan para este ranking.') + '</div>' +
                     '<div class="ranking-cta-row">' +
                         '<a class="ranking-cta" href="/register">Crear mi cuenta</a>' +
                         '<a class="ranking-cta is-ghost" href="/login">Ya tengo cuenta</a>' +
@@ -758,6 +771,9 @@ window.nxDebug = function () {};
             return;
         }
 
+        var rankingTitleEl = document.getElementById('rankingModalTitle');
+        if (rankingTitleEl) rankingTitleEl.textContent = rankingIsWeekly(activeItem) ? 'RANKING SEMANAL' : 'RANKING MENSUAL';
+
         if (activeItem.kind === 'accounts' || activeItem.kind === 'levels') {
             renderAccountsRanking(activeItem);
             return;
@@ -767,10 +783,10 @@ window.nxDebug = function () {};
 
         html +=
                 '<div class="ranking-main-card">' +
-                    '<div class="ranking-live-chip">LIVE</div>';
+                    '<div class="ranking-live-chip">LIVE</div>' + rankingPeriodBadgeHtml(activeItem);
 
         if (!activeItem.entries || activeItem.entries.length === 0) {
-            html += '<div class="ranking-empty">Aún no hay posiciones registradas para este mes.</div>';
+            html += '<div class="ranking-empty">Aún no hay posiciones registradas ' + (rankingIsWeekly(activeItem) ? 'en esta semana.' : 'en este mes.') + '</div>';
         } else {
             var unitsText = escHtml(activeItem.units_label || 'Total');
             var byPosition = {};
@@ -944,7 +960,7 @@ window.nxDebug = function () {};
                 if (updated && updated.current_position) {
                     renderRankingBoard();
                 } else {
-                    msgEl.textContent = 'Ese ID no aparece en el ranking de este mes.';
+                    msgEl.textContent = 'Ese ID no aparece en el ranking de ' + (rankingIsWeekly(activeItem) ? 'esta semana.' : 'este mes.');
                     msgEl.classList.add('is-error');
                     if (btn) { btn.disabled = false; btn.textContent = 'Ver'; }
                 }

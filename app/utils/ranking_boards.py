@@ -12,7 +12,8 @@ Al empezar cada mes se cierra el anterior: se archivan los ganadores (RankingArc
 import json
 import threading
 import time
-from datetime import date, datetime, timedelta
+from collections import namedtuple
+from datetime import date, datetime, timedelta, time as dt_time
 from uuid import uuid4
 
 from sqlalchemy import or_
@@ -21,7 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from ..models import Game, Order, Package, RankingArchive, RankingBoard, RankingBoardPrize, Setting, db
 from .locks import acquire_lock, release_lock
 from .order_units import extract_order_units
-from .timezone import now_ve, ve_day_start_utc_naive
+from .timezone import VENEZUELA_TIMEZONE, now_ve, ve_day_start_utc_naive
 
 KINDS = {
     'game': {'label': 'Por juego (los IDs que más recargan)', 'short': 'Juego', 'units': 'Diamantes recargados'},
@@ -34,6 +35,9 @@ PRIZE_TYPES = {
     'levels': ('none', 'points', 'text'),
 }
 PRIZE_TYPE_LABELS = {'none': 'Sin premio', 'package': 'Paquete (se entrega al ID)', 'points': 'Puntos de la tienda', 'text': 'Otro (lo entrego yo)'}
+CADENCES = {'monthly': 'Mensual', 'weekly': 'Semanal'}
+WEEKLY_CLOSE_HOUR = 12  # todos los lunes a las 12:00 del mediodía, hora de Venezuela
+PRESET_WEEKLY_FROM = '2027-01-01'  # los rankings de siempre pasan a semanales desde el 1 de enero de 2027
 MAX_PLACES = 10
 DEFAULT_PLACES = 5
 PUBLIC_SIZE = 10          # posiciones que se muestran en la tienda
@@ -160,9 +164,58 @@ def places(board):
         return DEFAULT_PLACES
 
 
-def prize_map(board):
-    """{puesto: RankingBoardPrize} de los puestos que tienen fila."""
-    return {prize.position: prize for prize in board.prizes}
+PrizeView = namedtuple('PrizeView', 'position prize_type package_id package points text auto')
+
+
+def normalize_cadence(value):
+    return 'weekly' if str(value or '').strip().lower() == 'weekly' else 'monthly'
+
+
+def board_cadence_setting(board):
+    """Lo que el dueño configuró: 'weekly' o 'monthly'."""
+    return normalize_cadence(getattr(board, 'cadence', 'monthly'))
+
+
+def weekly_from_date(board):
+    raw = str(getattr(board, 'weekly_from', '') or '').strip()
+    if raw:
+        try:
+            return date.fromisoformat(raw[:10])
+        except ValueError:
+            pass
+    return now_ve().date()
+
+
+def board_is_weekly(board, target_date=None):
+    """True si el ranking YA está funcionando como semanal en esa fecha (respeta weekly_from)."""
+    if board_cadence_setting(board) != 'weekly':
+        return False
+    target_date = target_date or now_ve().date()
+    return target_date >= weekly_from_date(board)
+
+
+def effective_cadence(board, target_date=None):
+    return 'weekly' if board_is_weekly(board, target_date) else 'monthly'
+
+
+def prize_map(board, cadence=None):
+    """{puesto: premio} del período pedido ('monthly' o 'weekly'). Si no se indica, usa el período
+    que está contando ahora mismo (mensual antes de weekly_from, semanal después)."""
+    cadence = normalize_cadence(cadence if cadence is not None else effective_cadence(board))
+    out = {}
+    for prize in board.prizes:
+        if cadence == 'weekly':
+            out[prize.position] = PrizeView(
+                prize.position, prize.weekly_prize_type or 'none', prize.weekly_package_id,
+                prize.weekly_package, int(prize.weekly_points or 0), prize.weekly_text or '',
+                bool(prize.weekly_auto),
+            )
+        else:
+            out[prize.position] = PrizeView(
+                prize.position, prize.prize_type or 'none', prize.package_id,
+                prize.package, int(prize.points or 0), prize.text or '', bool(prize.auto),
+            )
+    return out
 
 
 def prize_label(prize):
@@ -179,9 +232,9 @@ def prize_label(prize):
     return ''
 
 
-def ladder(board):
+def ladder(board, cadence=None):
     """Premios por puesto para mostrar en la tienda: [{'position', 'reward_label'}] (vacío si el ranking no tiene ningún premio)."""
-    prizes = prize_map(board)
+    prizes = prize_map(board, cadence)
     rows = [{'position': position, 'reward_label': prize_label(prizes.get(position)) or None} for position in range(1, places(board) + 1)]
     if not any(row['reward_label'] for row in rows):
         return []
@@ -193,7 +246,7 @@ def _clean_line(value, limit):
     return ''.join(ch for ch in str(value or '') if ch >= ' ' and ch != '\x7f').strip()[:limit]
 
 
-def create_board(name, kind, game_id):
+def create_board(name, kind, game_id, cadence='monthly'):
     """Crea un ranking apagado. Devuelve (ranking, error)."""
     name = _clean_line(name, NAME_MAX)
     if not name:
@@ -207,9 +260,11 @@ def create_board(name, kind, game_id):
         game = db.session.get(Game, int(game_id)) if str(game_id or '').isdigit() else None
         if game is None:
             return None, 'Elige el juego de este ranking.'
+    cadence = normalize_cadence(cadence)
     board = RankingBoard(
         key=f'r{uuid4().hex[:10]}', name=name, kind=kind, game_id=game.id if game else None, units_label=KINDS[kind]['units'],
-        enabled=False, prize_places=DEFAULT_PLACES,
+        enabled=False, prize_places=DEFAULT_PLACES, cadence=cadence,
+        weekly_from=now_ve().date().isoformat() if cadence == 'weekly' else None,
     )
     db.session.add(board)
     db.session.commit()
@@ -234,6 +289,19 @@ def save_board(board, form):
         game = db.session.get(Game, int(game_raw)) if game_raw.isdigit() else None
         if game is None:
             return 'Elige el juego de este ranking.'
+
+    cadence_raw = (form.get('cadence') or '').strip().lower()
+    cadence = normalize_cadence(cadence_raw) if cadence_raw else board_cadence_setting(board)
+    weekly_from = (board.weekly_from or '').strip()
+    if cadence == 'weekly':
+        raw_from = (form.get('weekly_from') or '').strip()
+        if raw_from:
+            try:
+                weekly_from = date.fromisoformat(raw_from[:10]).isoformat()
+            except ValueError:
+                return 'La fecha desde la que cuenta el ranking semanal no es válida.'
+        if not weekly_from:
+            weekly_from = now_ve().date().isoformat()
 
     allowed = PRIZE_TYPES[board.kind]
     parsed = []
@@ -267,8 +335,16 @@ def save_board(board, form):
 
     board.name = name
     board.units_label = _clean_line(form.get('units_label'), UNITS_MAX) or KINDS[board.kind]['units']
-    if enabled and not board.enabled:
-        board.pays_from = now_ve().strftime('%Y-%m')   # recién encendido: paga desde el cierre de ESTE mes, no el mes anterior
+    was_enabled = bool(board.enabled)
+    board.cadence = cadence
+    if cadence == 'weekly':
+        board.weekly_from = weekly_from
+    if enabled and not was_enabled:
+        if cadence == 'weekly':
+            if not (board.weekly_from or '').strip():
+                board.weekly_from = now_ve().date().isoformat()
+        else:
+            board.pays_from = now_ve().strftime('%Y-%m')   # recién encendido: paga desde el cierre de ESTE mes, no el mes anterior
     board.enabled = enabled
     board.prize_places = count
     if game is not None:
@@ -279,7 +355,12 @@ def save_board(board, form):
         if row is None:
             row = RankingBoardPrize(board_id=board.id, position=position)
             db.session.add(row)
-        row.prize_type, row.package_id, row.points, row.text, row.auto = ptype, package_id, points, text, auto
+        if cadence == 'weekly':
+            row.weekly_prize_type, row.weekly_package_id, row.weekly_points, row.weekly_text, row.weekly_auto = (
+                ptype, package_id, points, text, auto,
+            )
+        else:
+            row.prize_type, row.package_id, row.points, row.text, row.auto = ptype, package_id, points, text, auto
     for position, row in existing.items():
         if position > count:
             db.session.delete(row)
@@ -297,6 +378,72 @@ def month_range_for_ve(target_date=None):
     month_start = date(target_date.year, target_date.month, 1)
     next_month = date(target_date.year + (1 if target_date.month == 12 else 0), 1 if target_date.month == 12 else target_date.month + 1, 1)
     return ve_day_start_utc_naive(month_start), ve_day_start_utc_naive(next_month)
+
+
+# ───────────────────────── Períodos semanales (lunes a domingo, hora de Venezuela) ─────────────────────────
+def _monday_on_or_after(day):
+    return day + timedelta(days=(7 - day.weekday()) % 7)
+
+
+def weekly_period_for_date(board, target_date=None):
+    """(inicio, fin exclusivo) en fechas de Venezuela de la semana que está contando ese día.
+
+    La primera semana arranca en weekly_from y termina el primer lunes con al menos 7 días
+    completos (así el cambio del 1-ene-2027, viernes, cierra el lunes 11-ene-2027).
+    Después las semanas son de lunes a lunes.
+    """
+    target_date = target_date or now_ve().date()
+    first_start = weekly_from_date(board)
+    first_end = _monday_on_or_after(first_start + timedelta(days=7))
+    if target_date < first_end:
+        return first_start, first_end
+    weeks = (target_date - first_end).days // 7
+    start = first_end + timedelta(days=7 * weeks)
+    return start, start + timedelta(days=7)
+
+
+def weekly_close_datetime_ve(end_date):
+    """Momento de entrega de una semana: el lunes en que termina, a las 12:00 del mediodía (Venezuela)."""
+    return datetime.combine(end_date, dt_time(WEEKLY_CLOSE_HOUR, 0), tzinfo=VENEZUELA_TIMEZONE)
+
+
+def weekly_period_range_for_ve(board, target_date=None):
+    start_date, end_date = weekly_period_for_date(board, target_date)
+    return ve_day_start_utc_naive(start_date), ve_day_start_utc_naive(end_date)
+
+
+def weekly_period_label(start_date, end_date):
+    end_inc = end_date - timedelta(days=1)
+    if start_date.year == end_inc.year:
+        return f'Semana del {start_date:%d/%m} al {end_inc:%d/%m/%Y}'
+    return f'Semana del {start_date:%d/%m/%Y} al {end_inc:%d/%m/%Y}'
+
+
+def period_label_for_board(board, target_date=None):
+    target_date = target_date or now_ve().date()
+    if board_is_weekly(board, target_date):
+        start_date, end_date = weekly_period_for_date(board, target_date)
+        return weekly_period_label(start_date, end_date)
+    return target_date.strftime('%m/%Y')
+
+
+def period_range_for_board(board, target_date=None):
+    """Todo lo necesario para contar el período vigente de un ranking (mensual o semanal)."""
+    target_date = target_date or now_ve().date()
+    if board_is_weekly(board, target_date):
+        start_date, end_date = weekly_period_for_date(board, target_date)
+        return {
+            'cadence': 'weekly', 'start_date': start_date, 'end_date': end_date,
+            'start_at': ve_day_start_utc_naive(start_date), 'end_at': ve_day_start_utc_naive(end_date),
+            'label': weekly_period_label(start_date, end_date),
+        }
+    start_at, end_at = month_range_for_ve(target_date)
+    month_start = date(target_date.year, target_date.month, 1)
+    next_month = date(target_date.year + (1 if target_date.month == 12 else 0), 1 if target_date.month == 12 else target_date.month + 1, 1)
+    return {
+        'cadence': 'monthly', 'start_date': month_start, 'end_date': next_month,
+        'start_at': start_at, 'end_at': end_at, 'label': target_date.strftime('%m/%Y'),
+    }
 
 
 def mask_player_id(player_id):
@@ -335,11 +482,10 @@ def mask_nickname(nickname):
     return raw[:3] + '***' if raw else 'Jugador***'
 
 
-def game_entries(game_id, target_date=None):
-    """IDs del juego ordenados por lo que recargaron en el mes (de más a menos)."""
+def game_entries_in_range(game_id, start_at, end_at):
+    """IDs del juego ordenados por lo que recargaron entre dos fechas UTC (de más a menos)."""
     if not game_id:
         return []
-    start_at, end_at = month_range_for_ve(target_date)
     excluded = excluded_player_ids(game_id)
     orders = (
         Order.query
@@ -371,6 +517,20 @@ def game_entries(game_id, target_date=None):
     return sorted(grouped.values(), key=lambda item: (-item['total_units'], -item['total_spent'], item['player_id']))
 
 
+def game_entries(game_id, target_date=None):
+    """IDs del juego ordenados por lo que recargaron en el mes (de más a menos)."""
+    start_at, end_at = month_range_for_ve(target_date)
+    return game_entries_in_range(game_id, start_at, end_at)
+
+
+def entries_for_board(board, target_date=None):
+    """Entradas del ranking de juego en su período vigente (mensual o semanal)."""
+    if board.kind != 'game' or not board.game_id:
+        return []
+    period = period_range_for_board(board, target_date=target_date)
+    return game_entries_in_range(board.game_id, period['start_at'], period['end_at'])
+
+
 # Con muchos pedidos en el mes, armar el ranking recorre todas las órdenes del mes. Esa lista se guarda unos segundos en memoria (por proceso)
 # para que varias personas abriendo el ranking a la vez no repitan el trabajo; el cierre de mes y la entrega de premios SIEMPRE calculan en fresco.
 ENTRIES_TTL_SECONDS = 30
@@ -378,19 +538,31 @@ _entries_cache = {}
 _entries_lock = threading.Lock()
 
 
-def game_entries_cached(game_id, target_date=None):
-    key = (game_id, month_range_for_ve(target_date)[0])
+def _game_entries_cached_range(game_id, start_at, end_at):
+    key = (game_id, start_at)
     now = time.monotonic()
     with _entries_lock:
         hit = _entries_cache.get(key)
         if hit and hit[0] > now:
             return hit[1]
-    entries = game_entries(game_id, target_date=target_date)
+    entries = game_entries_in_range(game_id, start_at, end_at)
     with _entries_lock:
         if len(_entries_cache) > 16:
             _entries_cache.clear()
         _entries_cache[key] = (now + ENTRIES_TTL_SECONDS, entries)
     return entries
+
+
+def game_entries_cached(game_id, target_date=None):
+    start_at, end_at = month_range_for_ve(target_date)
+    return _game_entries_cached_range(game_id, start_at, end_at)
+
+
+def entries_for_board_cached(board, target_date=None):
+    if board.kind != 'game' or not board.game_id:
+        return []
+    period = period_range_for_board(board, target_date=target_date)
+    return _game_entries_cached_range(board.game_id, period['start_at'], period['end_at'])
 
 
 def find_current_position(entries, lookup_identifier):
@@ -437,7 +609,7 @@ def _month_winners(board, year, month, target_date):
     return [{'player_id': None, 'nickname': user.username, 'user': user, 'total_units': int(xp)} for xp, user in PS.level_candidates()]
 
 
-def _deliver(board, archive, prize, winner, month_text):
+def _deliver(board, archive, prize, winner, period_text, period_kind='Mensual'):
     """Entrega (o deja anotado para entregar a mano) el premio de un puesto. Hace commit con lo que anotó."""
     from . import account_points
     from .points import credit_player_points
@@ -454,7 +626,7 @@ def _deliver(board, archive, prize, winner, month_text):
         game = board.game
         prize_order, _approval = deliver_prize_to_player(
             game, prize.package, winner['player_id'],
-            note=f'Premio Ranking Mensual — puesto #{position} de {board.name} ({month_text}). [RK#{archive.id}]', reference_prefix='RANKING',
+            note=f'Premio Ranking {period_kind} — puesto #{position} de {board.name} ({period_text}). [RK#{archive.id}]', reference_prefix='RANKING',
         )
         archive.prize_order_id = prize_order.id if prize_order else None
         archive.prize_detail = f'Paquete enviado (orden #{prize_order.order_number})' if prize_order else 'No se pudo enviar el paquete: entregar a mano.'
@@ -464,7 +636,7 @@ def _deliver(board, archive, prize, winner, month_text):
             credit_player_points(board.game_id, winner['player_id'], points)
             archive.prize_detail = f'{points} puntos sumados al ID {winner["player_id"]}.'
         elif winner['user'] is not None:
-            account_points.credit(winner['user'].id, points, kind='ranking', note=f'Premio de {board.name}: puesto #{position} ({month_text})')
+            account_points.credit(winner['user'].id, points, kind='ranking', note=f'Premio de {board.name}: puesto #{position} ({period_text})')
             archive.prize_detail = f'{points} puntos sumados al perfil.'
         else:
             archive.prize_detail = 'Entregar a mano: no se encontró a quién sumarle los puntos.'
@@ -473,11 +645,40 @@ def _deliver(board, archive, prize, winner, month_text):
     db.session.commit()
 
 
+def _deliver_pending_archives(board, pending, period_text, period_kind):
+    """Intenta entregar cada premio ya archivado; si falla, deja anotado para entregar a mano."""
+    for archive, prize, winner in pending:
+        archive_id = archive.id
+        try:
+            _deliver(board, archive, prize, winner, period_text, period_kind)
+        except Exception:
+            db.session.rollback()
+            archive = db.session.get(RankingArchive, archive_id)
+            if archive is not None:
+                # ¿llegó a crearse el pedido antes de fallar? Entonces NO hay que entregarlo a mano otra vez: se anota con ese pedido.
+                order = Order.query.filter(Order.payment_method == 'prize', Order.notes.like(f'%[RK#{archive_id}]%')).first()
+                if order is not None:
+                    archive.prize_order_id = order.id
+                    archive.prize_detail = f'Paquete enviado (orden #{order.order_number}); la entrega no se confirmó: revisa Órdenes. NO entregar a mano.'
+                else:
+                    archive.prize_detail = 'Falló la entrega automática: entregar a mano.'
+                db.session.commit()
+
+
 def close_board_month(board, year, month, target_date):
     """Cierra el mes `year-month` de un ranking: archiva a los ganadores y entrega los premios automáticos. Una sola vez por ranking y mes."""
     if board.pays_from and f'{year:04d}-{month:02d}' < board.pays_from:
         return False   # el ranking se creó o se encendió después de ese mes: no existía, no paga
-    if RankingArchive.query.filter_by(ranking_key=board.key, year=year, month=month).first():
+    month_start = date(int(year), int(month), 1)
+    next_month = date(int(year) + (1 if int(month) == 12 else 0), 1 if int(month) == 12 else int(month) + 1, 1)
+
+    def _month_archive_exists():
+        return (
+            RankingArchive.query.filter_by(ranking_key=board.key, period_type='month', period_start=month_start).first()
+            or RankingArchive.query.filter_by(ranking_key=board.key, year=year, month=month).first()
+        )
+
+    if _month_archive_exists():
         return False
     lock_key = f'ranking_archive:{board.key}:{year}-{month:02d}'
     holder = uuid4().hex
@@ -485,14 +686,14 @@ def close_board_month(board, year, month, target_date):
     if not acquire_lock(lock_key, 120, holder):
         return False
     try:
-        if RankingArchive.query.filter_by(ranking_key=board.key, year=year, month=month).first():
+        if _month_archive_exists():
             return False
         if board.kind == 'game' and board.game is None:
             return False
         winners = _month_winners(board, year, month, target_date)
         if not winners:
             return False
-        prizes = prize_map(board)
+        prizes = prize_map(board, 'monthly')   # el cierre mensual SIEMPRE usa los premios mensuales (aunque el ranking ya sea semanal)
         game_name = board.game.name if (board.kind == 'game' and board.game) else board.name
         pending = []
         for index, winner in enumerate(winners[:places(board)], start=1):
@@ -500,6 +701,7 @@ def close_board_month(board, year, month, target_date):
             user = winner['user']
             archive = RankingArchive(
                 ranking_key=board.key, year=year, month=month, position=index, game_name=game_name,
+                period_type='month', period_start=month_start, period_end=next_month,
                 player_id=winner['player_id'] or (f'@{user.username}' if user is not None else None),
                 nickname=winner['nickname'] or None,
                 masked_player_id=mask_player_id(winner['player_id']) if board.kind == 'game' else (f'@{user.username}' if user is not None else '----'),
@@ -517,32 +719,134 @@ def close_board_month(board, year, month, target_date):
         except IntegrityError:
             db.session.rollback()
             return False
-        month_text = f'{year}-{month:02d}'
-        for archive, prize, winner in pending:
-            archive_id = archive.id
-            try:
-                _deliver(board, archive, prize, winner, month_text)
-            except Exception:
-                db.session.rollback()
-                archive = db.session.get(RankingArchive, archive_id)
-                if archive is not None:
-                    # ¿llegó a crearse el pedido antes de fallar? Entonces NO hay que entregarlo a mano otra vez: se anota con ese pedido.
-                    order = Order.query.filter(Order.payment_method == 'prize', Order.notes.like(f'%[RK#{archive_id}]%')).first()
-                    if order is not None:
-                        archive.prize_order_id = order.id
-                        archive.prize_detail = f'Paquete enviado (orden #{order.order_number}); la entrega no se confirmó: revisa Órdenes. NO entregar a mano.'
-                    else:
-                        archive.prize_detail = 'Falló la entrega automática: entregar a mano.'
-                    db.session.commit()
+        _deliver_pending_archives(board, pending, f'{year}-{month:02d}', 'Mensual')
         return True
     finally:
         release_lock(lock_key, holder)
 
 
 def close_previous_month_if_needed():
-    """Corre en el proceso de fondo: si ya empezó otro mes, cierra el anterior de cada ranking encendido."""
+    """Cierra el mes anterior de los rankings que venían mensuales (incluidos los que pasan a semanales
+    el día 1: diciembre se cierra y paga como mensual antes de arrancar las semanas)."""
     today = now_ve().date()
     previous_last_day = today.replace(day=1) - timedelta(days=1)
+    previous_month_start = previous_last_day.replace(day=1)
     for board in enabled_boards():
+        if board_cadence_setting(board) == 'weekly' and weekly_from_date(board) <= previous_month_start:
+            continue   # ya era semanal antes de empezar ese mes: ese mes no se paga como mensual
         close_board_month(board, previous_last_day.year, previous_last_day.month, previous_last_day)
+    db.session.commit()
+
+
+# ───────────────────────── Cierre semanal: todos los lunes a las 12:00 (Venezuela) ─────────────────────────
+def _week_winners(board, start_at, end_at):
+    """Ganadores de una semana, de más a menos: [{'player_id', 'nickname', 'user', 'total_units'}]."""
+    from . import profile_social as PS
+
+    if board.kind == 'game':
+        return [{'player_id': (e.get('player_id') or '').strip() or None, 'nickname': (e.get('nickname') or '').strip(), 'user': None,
+                 'total_units': int(e.get('total_units') or 0)} for e in game_entries_in_range(board.game_id, start_at, end_at)]
+    if board.kind == 'accounts':
+        rows = PS.account_period_candidates(start_at, end_at)
+        return [{'player_id': None, 'nickname': user.username, 'user': user, 'total_units': int(total)} for total, user in rows]
+    return [{'player_id': None, 'nickname': user.username, 'user': user, 'total_units': int(xp)} for xp, user in PS.level_candidates()]
+
+
+def _week_archive_exists(board, start_date):
+    return RankingArchive.query.filter_by(
+        ranking_key=board.key, period_type='week', period_start=start_date,
+    ).first() is not None
+
+
+def close_board_week(board, start_date, end_date):
+    """Cierra la semana [start_date, end_date) de un ranking: archiva y entrega premios semanales.
+
+    Devuelve 'closed' (archivado y entregado), 'empty' (no hubo participantes),
+    'exists' (ya estaba), 'skipped' (no aplica) o 'locked' (otro proceso lo está haciendo).
+    """
+    if board_cadence_setting(board) != 'weekly':
+        return 'skipped'
+    if start_date < weekly_from_date(board):
+        return 'skipped'
+    if _week_archive_exists(board, start_date):
+        return 'exists'
+    lock_key = f'ranking_archive_week:{board.key}:{start_date.isoformat()}'
+    holder = uuid4().hex
+    if not acquire_lock(lock_key, 120, holder):
+        return 'locked'
+    try:
+        if _week_archive_exists(board, start_date):
+            return 'exists'
+        if board.kind == 'game' and board.game is None:
+            return 'empty'
+        start_at = ve_day_start_utc_naive(start_date)
+        end_at = ve_day_start_utc_naive(end_date)
+        winners = _week_winners(board, start_at, end_at)
+        if not winners:
+            return 'empty'
+        prizes = prize_map(board, 'weekly')
+        game_name = board.game.name if (board.kind == 'game' and board.game) else board.name
+        # `month` guarda un número interno >1000 para que el UNIQUE viejo (ranking, año, mes, puesto)
+        # no choque entre semanas del mismo año; las fechas reales van en period_start/period_end.
+        internal_month = 1000 + start_date.timetuple().tm_yday
+        pending = []
+        for index, winner in enumerate(winners[:places(board)], start=1):
+            prize = prizes.get(index)
+            user = winner['user']
+            archive = RankingArchive(
+                ranking_key=board.key, year=start_date.year, month=internal_month, position=index,
+                period_type='week', period_start=start_date, period_end=end_date, game_name=game_name,
+                player_id=winner['player_id'] or (f'@{user.username}' if user is not None else None),
+                nickname=winner['nickname'] or None,
+                masked_player_id=mask_player_id(winner['player_id']) if board.kind == 'game' else (f'@{user.username}' if user is not None else '----'),
+                masked_nickname=mask_nickname(winner['nickname']) if board.kind == 'game' else (user.username if user is not None else 'Cuenta'),
+                total_units=winner['total_units'], prize_label=(prize_label(prize) or 'Sin premio')[:100],
+                user_id=user.id if user is not None else None,
+                prize_detail='Entrega automática pendiente.' if (prize is not None and prize.auto and prize.prize_type in ('package', 'points')) else '',
+            )
+            db.session.add(archive)
+            pending.append((archive, prize, winner))
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            return 'exists' if _week_archive_exists(board, start_date) else 'locked'
+        _deliver_pending_archives(board, pending, weekly_period_label(start_date, end_date), 'Semanal')
+        return 'closed'
+    finally:
+        release_lock(lock_key, holder)
+
+
+def close_due_weeks_if_needed(now=None):
+    """Corre en el proceso de fondo: cierra las semanas cuyo lunes ya llegó a las 12:00 (Venezuela)."""
+    now_dt = now or now_ve()
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=VENEZUELA_TIMEZONE)
+    today = now_dt.date()
+    for board in enabled_boards():
+        if board_cadence_setting(board) != 'weekly':
+            continue
+        first_start = weekly_from_date(board)
+        if today < first_start:
+            continue
+        start_date = first_start
+        end_date = _monday_on_or_after(first_start + timedelta(days=7))
+        for _guard in range(320):
+            close_dt = weekly_close_datetime_ve(end_date)
+            if close_dt > now_dt:
+                break
+            done_key = f'ranking_week_done:{board.key}:{start_date.isoformat()}'
+            if _setting(done_key) != '1':
+                try:
+                    status = close_board_week(board, start_date, end_date)
+                except Exception:
+                    db.session.rollback()
+                    break
+                if status == 'locked':
+                    break
+                if status in ('closed', 'exists', 'empty', 'skipped'):
+                    _set_setting(done_key, '1', f'Semana {start_date.isoformat()} procesada del ranking {board.name}')
+                    db.session.commit()
+            start_date = end_date
+            end_date = start_date + timedelta(days=7)
     db.session.commit()
