@@ -290,20 +290,44 @@
 
     function renderArchiveHistory(item) {
         if (!item.archive_history || !item.archive_history.length) return '';
+        var checkSvg = '<span class="ranking-admin-archive-check" aria-hidden="true">' +
+            '<svg viewBox="0 0 24 24" width="15" height="15" focusable="false">' +
+                '<circle cx="12" cy="12" r="11" fill="#2f8cff"></circle>' +
+                '<path d="M6.8 12.4l3.4 3.4 7-7.4" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"></path>' +
+            '</svg></span>';
+        var unitsLabel = item.units_label || 'Total';
         var html = '<div class="ranking-admin-archive-stack">';
         item.archive_history.forEach(function(period) {
             html += '<div class="ranking-admin-archive">' +
                 '<div class="ranking-admin-archive-title">Ganadores archivados ' + escHtml(period.label || '') + '</div>' +
                 '<div class="ranking-admin-archive-list">';
             (period.entries || []).forEach(function(entry) {
-                html += '<div class="ranking-admin-archive-item">' +
-                    '<strong>#' + escHtml(entry.position) + '</strong>' +
-                    '<span>' + escHtml(entry.nickname || entry.masked_nickname || 'Jugador***') + '</span>' +
-                    '<code>' + escHtml(entry.player_id || entry.masked_player_id || '----') + '</code>' +
-                    (entry.email ? '<span>' + escHtml(entry.email) + '</span>' : '') +
-                    '<span title="' + escHtml(item.units_label || 'Total') + '"><strong>' + escHtml(entry.total_units) + '</strong> ' + escHtml(item.units_label || '') + '</span>' +
-                    '<span>' + escHtml(formatReward(entry.prize_label, item)) + '</span>' +
-                    (entry.prize_detail ? '<span style="opacity:.75">' + escHtml(entry.prize_detail) + '</span>' : '') +
+                var position = Number(entry.position || 0);
+                var rankClass = position >= 1 && position <= 3 ? ' is-top is-rank-' + position : '';
+                var name = entry.nickname || entry.masked_nickname || 'Jugador***';
+                var playerId = entry.player_id || entry.masked_player_id || '';
+                var hasId = !!playerId && playerId !== '----';
+                var detail = String(entry.prize_detail || '').trim();
+                var detailClass = '';
+                if (detail) {
+                    if (/entregar a mano|no se pudo|fall/i.test(detail)) detailClass = ' is-warn';
+                    else if (/enviado|sumados|entregad/i.test(detail)) detailClass = ' is-ok';
+                }
+                html += '<div class="ranking-admin-archive-item' + rankClass + '">' +
+                    '<div class="ranking-admin-archive-top">' +
+                        '<span class="ranking-admin-archive-rank">#' + escHtml(entry.position) + '</span>' +
+                        '<span class="ranking-admin-archive-name-row">' +
+                            '<strong class="ranking-admin-archive-name" title="' + escHtml(name) + '">' + escHtml(name) + '</strong>' +
+                            checkSvg +
+                        '</span>' +
+                    '</div>' +
+                    (hasId ? '<div class="ranking-admin-archive-id"><span>ID</span><strong>' + escHtml(playerId) + '</strong></div>' : '') +
+                    '<div class="ranking-admin-archive-stats">' +
+                        '<span class="ranking-admin-archive-units"><strong>' + escHtml(entry.total_units) + '</strong> ' + escHtml(unitsLabel) + '</span>' +
+                        '<span class="ranking-admin-archive-prize">' + escHtml(formatReward(entry.prize_label, item)) + '</span>' +
+                    '</div>' +
+                    (detail ? '<div class="ranking-admin-archive-detail' + detailClass + '">' + escHtml(detail) + '</div>' : '') +
+                    (entry.email ? '<div class="ranking-admin-archive-email" title="' + escHtml(entry.email) + '">' + escHtml(entry.email) + '</div>' : '') +
                 '</div>';
             });
             html += '</div></div>';
