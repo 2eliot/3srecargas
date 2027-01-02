@@ -36,7 +36,10 @@ from ..utils.points import (
 from ..utils.order_refunds import format_refund_amount, refund_for_order
 from ..utils.order_states import LIVE_PAYMENT_STATUSES
 from ..utils.payment_verification import (
+    AUTO_DISCOUNT_CODE,
+    AUTO_DISCOUNT_NOTE_MARKER,
     PABILO_MIN_ACCEPTANCE_RATIO,
+    apply_auto_discount_to_underpaid_order,
     apply_underpaid_verification,
     record_remainder_reference,
     remainder_reference_problem,
@@ -234,6 +237,13 @@ def auto_verify_and_process_order(order, force=False, customer_request=False):
         }
 
     if order.awaiting_payment_completion:
+        # Si el pago que dejó la orden incompleta en realidad cubre el precio con el código
+        # automático, se aplica aquí (también sirve para órdenes que quedaron esperando antes de esta regla).
+        if apply_auto_discount_to_underpaid_order(order, order.paid_amount_bs):
+            order.awaiting_payment_completion = False
+            order.payment_verified_at = order.payment_verified_at or datetime.utcnow()
+            db.session.commit()
+            return auto_verify_and_process_order(order, force=True)
         # Ya sabemos que ese pago no alcanza: reintentar la MISMA referencia
         # no cambia nada. Queda esperando a que el cliente suba el pago
         # restante en /order/<numero>/complete-payment.
@@ -355,11 +365,19 @@ def auto_verify_and_process_order(order, force=False, customer_request=False):
         order.payment_last_verification_at = datetime.utcnow()
         _store_raw_pabilo_response(order, verification)
 
+        if verification.get('underpaid'):
+            auto_discount = apply_auto_discount_to_underpaid_order(order, verification.get('reported_amount'))
+            if auto_discount:
+                verification['verified'] = True
+                verification['auto_discount_applied'] = auto_discount
+
         if verification.get('verified'):
             stamp_verified_payment(order, verification)
             pabilo_note = f'[{provider_label}] Pago verificado automáticamente.'
             if verification.get('verification_id'):
                 pabilo_note = f"{pabilo_note} ID: {verification['verification_id']}"
+            if verification.get('auto_discount_applied'):
+                pabilo_note += f" Código {verification['auto_discount_applied']['discount_code']} aplicado automáticamente por pago incompleto."
             existing_notes = order.notes or ''
             if pabilo_note not in existing_notes:
                 order.notes = (existing_notes + '\n' + pabilo_note).strip()
@@ -1715,6 +1733,11 @@ def order_status(order_number):
         if not amount_error and expected_amount is not None:
             already_paid = Decimal(str(order.paid_amount_bs or 0))
             missing_amount_bs = float((expected_amount - already_paid).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
+    auto_discount_applied = bool(
+        order.discount_id and order.discount
+        and (order.discount.code or '').strip().upper() == AUTO_DISCOUNT_CODE
+        and AUTO_DISCOUNT_NOTE_MARKER in (order.notes or '')
+    )
 
     # Devolución del dinero (utils/order_refunds.py): solo existe en órdenes 'refunded'; el cliente ve el total devuelto y el comprobante.
     refund = refund_for_order(order)
@@ -1736,6 +1759,7 @@ def order_status(order_number):
         order_status_image=order_status_image,
         minigame_state=minigame_state,
         missing_amount_bs=missing_amount_bs,
+        auto_discount_applied=auto_discount_applied,
         payment_method_details=method,
         pin_unlocked=pin_unlocked,
         pin_unlock_error=pin_unlock_error,
@@ -1969,6 +1993,9 @@ def order_complete_payment(order_number):
         and expected_amount is not None
         and total_paid >= (expected_amount * PABILO_MIN_ACCEPTANCE_RATIO).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
     )
+    if not covers_total:
+        if apply_auto_discount_to_underpaid_order(order, total_paid):
+            covers_total = True
 
     if not covers_total:
         still_missing = (expected_amount - total_paid) if expected_amount is not None else None

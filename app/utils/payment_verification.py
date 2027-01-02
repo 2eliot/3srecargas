@@ -3,9 +3,9 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 import requests
 from flask import current_app
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 
-from ..models import Order, PaymentMethod, Setting
+from ..models import Discount, Order, PaymentMethod, Setting
 from .order_states import LIVE_PAYMENT_STATUSES
 
 
@@ -13,6 +13,8 @@ AUTO_VERIFY_SETTING_KEY = 'auto_verify_payments'
 PABILO_API_KEY_SETTING_KEY = 'pabilo_api_key'
 PABILO_DEFAULT_MOVEMENT_TYPE = 'GENERIC'
 PABILO_MIN_ACCEPTANCE_RATIO = Decimal('0.99')
+AUTO_DISCOUNT_CODE = '3SRECARGAS'
+AUTO_DISCOUNT_NOTE_MARKER = '[Cupón automático]'
 
 
 def get_setting_value(key, default=''):
@@ -1169,6 +1171,105 @@ def _covers_order(order, paid):
     minimum = (expected * PABILO_MIN_ACCEPTANCE_RATIO).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
     missing = (expected - paid).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
     return paid >= minimum, missing
+
+
+def _auto_discount_expected_amounts(order, discount):
+    """Monto en Bs que quedaría con el cupón automático, usando el monto esperado actual de la orden."""
+    full_expected, error = _get_expected_order_amount(order)
+    if error or full_expected is None:
+        return None
+    original = Decimal(str(order.original_amount if order.original_amount is not None else (order.amount or 0)))
+    if original <= 0:
+        return None
+    discount_usd = Decimal(str(discount.calculate_discount(float(original))))
+    if discount_usd <= 0:
+        return None
+    if discount_usd > original:
+        discount_usd = original
+    ratio = discount_usd / original
+    discounted = (full_expected * (Decimal('1') - ratio)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    normalized = normalize_bs_integer_amount(discounted)
+    if normalized is not None:
+        discounted = Decimal(str(normalized))
+    if discounted <= 0:
+        return None
+    return {
+        'original': original,
+        'discount_usd': discount_usd,
+        'discount_amount': round(float(discount_usd), 2),
+        'full_expected': full_expected,
+        'discounted_expected': discounted,
+    }
+
+
+def apply_auto_discount_to_underpaid_order(order, paid_amount):
+    """Si la orden iba a quedar en pago incompleto pero el pago cubre el precio con el cupón
+    3SRECARGAS, aplica ese cupón automáticamente a la orden. Devuelve los datos aplicados o None.
+
+    Solo se llama cuando el pago NO cubre el precio normal de la orden. No toca órdenes que ya
+    tienen otro descuento, afiliado, moneda distinta a Bs ni el cupón inactivo."""
+    if order is None or order.status != 'pending':
+        return None
+    if (order.payment_currency or '').lower() != 'bs':
+        return None
+    if order.discount_id or order.affiliate_id or float(order.discount_amount or 0) > 0:
+        return None
+    try:
+        paid = Decimal(str(paid_amount))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    if paid <= 0:
+        return None
+    full_covered, _missing = _covers_order(order, paid)
+    if full_covered:
+        return None
+
+    discount = Discount.query.filter(func.upper(Discount.code) == AUTO_DISCOUNT_CODE).first()
+    if discount is None or not discount.is_active or discount.one_per_player:
+        return None
+    if discount.expires_at and discount.expires_at < datetime.utcnow():
+        return None
+    if discount.usage_limit and int(discount.used_count or 0) >= int(discount.usage_limit):
+        return None
+
+    info = _auto_discount_expected_amounts(order, discount)
+    if not info:
+        return None
+    discounted = info['discounted_expected']
+    minimum_discounted = (discounted * PABILO_MIN_ACCEPTANCE_RATIO).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    if paid < minimum_discounted:
+        return None
+
+    discount_amount = info['discount_amount']
+    original = info['original']
+    order.discount = discount
+    order.discount_id = discount.id
+    order.discount_amount = discount_amount
+    order.amount = round(max(float(original) - discount_amount, 0.0), 2)
+    order.payment_amount = float(discounted)
+    order.paid_amount_bs = paid
+    order.awaiting_payment_completion = False
+    order.updated_at = datetime.utcnow()
+    discount.used_count = int(discount.used_count or 0) + 1
+
+    paid_label = paid.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    full_label = info['full_expected'].quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    discount_bs = max(info['full_expected'] - discounted, Decimal('0')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    note = (
+        f'{AUTO_DISCOUNT_NOTE_MARKER} Pago incompleto por Bs {paid_label} (la orden pedía Bs {full_label}), '
+        f'pero cubre el precio con el código {discount.code}: se aplicó automáticamente el descuento de '
+        f'${discount_amount:.2f} (Bs {discount_bs}). Total con descuento: Bs {discounted.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)}.'
+    )
+    existing = (order.notes or '').strip()
+    if note not in existing:
+        order.notes = (existing + '\n' + note).strip() if existing else note
+    return {
+        'discount_code': discount.code,
+        'discount_amount': discount_amount,
+        'full_expected_bs': float(info['full_expected']),
+        'discounted_expected_bs': float(discounted),
+        'paid_bs': float(paid),
+    }
 
 
 def _store_resolved_reference(order, resolved_reference):

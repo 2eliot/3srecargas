@@ -144,6 +144,7 @@ from ..utils.auth_accounts import (
 )
 from ..utils.payment_flags import order_payment_flags
 from ..utils.payment_verification import (
+    apply_auto_discount_to_underpaid_order,
     apply_underpaid_verification,
     clear_pabilo_verification_state,
     find_reference_conflict,
@@ -2441,6 +2442,16 @@ def _run_admin_pabilo_reverification(order, reference=None, force_reference=Fals
                 order.payment_verification_raw_response = json.dumps(response_raw, default=str)[:20000]
             except Exception:
                 pass
+
+        if verification.get('underpaid'):
+            auto_discount = apply_auto_discount_to_underpaid_order(order, verification.get('reported_amount'))
+            if auto_discount:
+                verification['verified'] = True
+                verification['auto_discount_applied'] = auto_discount
+                verification['message'] = (
+                    f'Pago re-verificado: se aplicó automáticamente el código {auto_discount["discount_code"]} '
+                    'porque el pago cubría el precio con descuento.'
+                )
 
         if verification.get('verified'):
             stamp_verified_payment(order, verification)

@@ -799,8 +799,8 @@ def assign_payment_to_order(order, pago_id, admin_name=''):
     igual que si se hubiera verificado solo (o como pago restante). {'ok', 'message'}"""
     from ..models import db
     from .payment_verification import (
-        _covers_order, _get_expected_order_amount, _split_list, apply_underpaid_verification,
-        find_order_using_payment_id, record_remainder_reference, stamp_verified_payment,
+        _covers_order, _get_expected_order_amount, _split_list, apply_auto_discount_to_underpaid_order,
+        apply_underpaid_verification, find_order_using_payment_id, record_remainder_reference, stamp_verified_payment,
     )
 
     bank = order_bank(order) or DEFAULT_BANK
@@ -850,6 +850,9 @@ def assign_payment_to_order(order, pago_id, admin_name=''):
             'reported_amount': str(amount), 'expected_amount': str(expected) if expected is not None else '',
         }
         covered, missing = _covers_order(order, amount)
+        if not covered:
+            if apply_auto_discount_to_underpaid_order(order, amount):
+                covered = True
         if covered:
             stamp_verified_payment(order, verification)
             result = 'La orden quedó pagada. Ya puedes aprobarla.'
@@ -863,6 +866,9 @@ def assign_payment_to_order(order, pago_id, admin_name=''):
         paid = (Decimal(str(order.paid_amount_bs or 0)) + amount).quantize(Decimal('0.01'))
         order.paid_amount_bs = paid
         covered, missing = _covers_order(order, paid)
+        if not covered:
+            if apply_auto_discount_to_underpaid_order(order, paid):
+                covered = True
         if covered:
             order.awaiting_payment_completion = False
             order.payment_verified_at = order.payment_verified_at or datetime.utcnow()
