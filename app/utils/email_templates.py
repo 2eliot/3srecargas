@@ -580,3 +580,72 @@ Ingresa al panel de administración para procesar esta orden.
 
     subject = f'[{brand}] Nueva orden #{order.order_number}'
     return subject, html, text
+
+
+def build_order_player_fix_email(order, package, game, order_url):
+    """Correo al cliente cuando el proveedor rechazó el ID/zona de su recarga:
+    le explica que su pago está confirmado y le da el botón para corregirlo."""
+    s = _base_style()
+    brand = _brand_name()
+    game_description = _game_description(game)
+    label = (game.player_label if game else '') or 'ID de jugador'
+    url_safe = _esc(order_url or '')
+    zone_html = ''
+    zone_text = ''
+    zone_label = ((getattr(game, 'zone_id_label', '') or '').strip()) or 'Zone ID'
+    if game is not None and getattr(game, 'requires_zone_id', False) and order.zone_id:
+        zone_html = _detail_row(zone_label, order.zone_id)
+        zone_text = f'{zone_label}: {order.zone_id}\n'
+
+    body = f"""
+<h2 style="margin:0 0 8px 0; font-size:20px; color:{s['white']};">Corrige tu {label}</h2>
+<p style="margin:0 0 20px 0; font-size:15px; color:{s['text']}; line-height:1.6;">
+    El juego rechazó el {label} de tu orden
+    <strong style="color:{s['accent_light']};">#{order.order_number}</strong>.
+    Tu pago ya está confirmado: escribe el dato correcto y la recarga se reintenta automáticamente.
+</p>
+
+{_status_badge('ID por corregir', s['warning'])}
+
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:24px;">
+{_detail_row('Orden', f'#{order.order_number}')}
+{_detail_row('Juego', game.name if game else 'N/A')}
+{f'{_detail_row("Descripción", game_description)}' if game_description else ''}
+{_detail_row('Paquete', package.name if package else 'N/A')}
+{_detail_row(f'{label} registrado', order.player_id or 'N/A')}
+{zone_html}
+</table>
+
+<div style="margin:26px 0 6px 0; text-align:center;">
+    <a href="{url_safe}" style="display:inline-block; padding:14px 28px; background-color:{s['accent']}; color:#ffffff; text-decoration:none; border-radius:8px; font-size:15px; font-weight:700;">Corregir mi ID</a>
+</div>
+<p style="margin:10px 0 0 0; font-size:12px; color:{s['muted']}; line-height:1.5; text-align:center; word-break:break-all;">
+    Si el botón no funciona, copia y pega este enlace en tu navegador:<br>{url_safe}
+</p>
+
+<p style="margin:24px 0 0 0; font-size:14px; color:{s['text']}; line-height:1.5;">
+    Si tienes dudas, escríbenos por el chat de soporte con tu número de orden.
+</p>
+"""
+
+    html = _wrap_html(f'Corrige tu {label} - Orden #{order.order_number} - {brand}', body)
+
+    text = f"""Corrige tu {label}
+
+El juego rechazó el {label} de tu orden #{order.order_number}.
+Tu pago ya está confirmado: entra a tu orden, escribe el dato correcto y la recarga se reintenta automáticamente.
+
+Orden: #{order.order_number}
+Juego: {game.name if game else 'N/A'}
+{f'Descripción: {game_description}' if game_description else ''}
+Paquete: {package.name if package else 'N/A'}
+{label} registrado: {order.player_id or 'N/A'}
+{zone_text}
+Corregir mi ID: {order_url or ''}
+
+Si tienes dudas, escríbenos por el chat de soporte con tu número de orden.
+
+— {brand}"""
+
+    subject = f'Corrige tu {label} en la orden #{order.order_number} - {brand}'
+    return subject, html, text

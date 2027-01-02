@@ -1,12 +1,13 @@
 """Asistente de IA (Gemini, DeepSeek u otra compatible) para el chat de soporte.
 
-Solo resuelve preguntas, no vende: atiende las consultas sobre pedidos (en
-qué estado está, si falta dinero, si la referencia todavía no aparece en el
-banco, si el ID fue rechazado, o qué hacer si la recarga salió completada y
-no se ve) y sobre la tienda (juegos, paquetes y precios, métodos de pago).
-Para comprar, el cliente usa el botón "Comprar recarga" del chat. Todo lo
-que dice sale de la base de datos (herramientas), nunca de lo que "se
-imagina" el modelo.
+Atiende consultas sobre pedidos (en qué estado está, si falta dinero, si la
+referencia todavía no aparece en el banco, si el ID fue rechazado, o qué hacer
+si la recarga salió completada y no se ve), sobre la tienda (juegos, paquetes y
+precios, métodos de pago) y puede crear una orden desde el chat con el
+comprobante de pago que el cliente envió, siempre validando en el servidor que
+el pago sea a los datos de la tienda, no tenga otra orden, el monto cubra el
+paquete y el ID exista y el cliente lo confirme. Todo lo que dice sale de la
+base de datos (herramientas), nunca de lo que "se imagina" el modelo.
 
 Seguridad:
 - El link de una orden solo se envía si el cliente demostró que es suya:
@@ -44,6 +45,7 @@ from flask import current_app
 from ..models import Order, Setting, SupportChat, SupportMessage, SupportTag, db
 from . import receipt_check
 from .locks import acquire_lock, release_lock
+from .order_states import order_blocked_cause
 from .support import DEFAULT_CLIENT_NAME, add_tag
 from .timezone import format_ve
 
@@ -74,7 +76,7 @@ REPEAT_HANDOFF_TEXT = 'Te paso con un agente de nuestro equipo, en breve te resp
 OFFTOPIC_TEXT = ('Solo puedo ayudarte con temas de la tienda: pedidos, pagos, comprobantes, precios, paquetes y recargas. '
                  'Cuéntame qué necesitas de eso.')
 OFFTOPIC_LIMIT = 3
-MAX_TOOL_ROUNDS = 4
+MAX_TOOL_ROUNDS = 6
 REQUEST_TIMEOUT = 45
 TYPING_SECONDS = 90
 REFERENCE_MIN_DIGITS = 5
@@ -289,8 +291,7 @@ def describe_order(order):
     """Estado de la orden explicado para el cliente. Es lo único que el
     modelo sabe de ella: un código de situación, qué decirle y qué debe
     hacer."""
-    auto = _automation(order)
-    blocked = (auto.get('blocked_cause') or '').strip()
+    blocked = order_blocked_cause(order)
     age = datetime.utcnow() - (order.created_at or datetime.utcnow())
     situation, what, next_step = 'desconocido', '', ''
 
@@ -310,8 +311,9 @@ def describe_order(order):
     elif order.status == 'approved':
         if blocked == 'player':
             situation = 'id_invalido'
-            what = 'El pago está confirmado, pero el juego rechazó el ID de jugador (ID inválido).'
-            next_step = 'Un agente debe corregir el ID y reenviar la recarga: pedirle el ID correcto y pasarlo a humano.'
+            what = 'El pago está confirmado, pero el juego rechazó el ID de jugador (ID/zona inválida).'
+            next_step = ('Decirle que entre a su orden con el enlace, escriba el ID/zona correcto y la recarga se '
+                         'reintenta automáticamente. Enviarle el link de la orden.')
         elif blocked:
             situation = 'recarga_detenida'
             what = 'El pago está confirmado, pero la recarga se detuvo y necesita revisión del equipo.'
@@ -320,6 +322,11 @@ def describe_order(order):
             situation = 'recarga_en_proceso'
             what = 'El pago está confirmado y la recarga se está procesando.'
             next_step = 'Normalmente llega en pocos minutos. Si pasan más de 30 minutos, pasarlo a humano.'
+    elif blocked == 'player' and order.status == 'pending':
+        situation = 'id_invalido'
+        what = 'El pago está confirmado, pero el juego rechazó el ID de jugador (ID/zona inválida).'
+        next_step = ('Decirle que entre a su orden con el enlace, escriba el ID/zona correcto y la recarga se '
+                     'reintenta automáticamente. Enviarle el link de la orden.')
     elif order.awaiting_payment_completion:
         missing = _missing_amount_bs(order)
         situation = 'falta_dinero'
@@ -352,6 +359,7 @@ def describe_order(order):
         'situacion': situation,
         'que_pasa': what,
         'que_debe_hacer': next_step,
+        'datos_obligatorios': 'ID de jugador y comprobante de pago usado en la orden',
     }
 
 
@@ -399,7 +407,16 @@ def search_orders_for_chat(chat, order_number=None, reference=None, player_id=No
     proven_by_ref = []
     # La búsqueda por referencia comparte el tope de TODA la tienda con el menú de estado y la foto del comprobante (ver
     # reference_lookup_budget_ok): un número de 5 dígitos no debe poder adivinarse repartiendo intentos entre muchas rutas o conexiones.
-    if len(ref) >= REFERENCE_MIN_DIGITS and reference_lookup_budget_ok():
+    # Además se aplican los mismos topes por IP/chat que al menú de estado para que el chat no sirva de atajo.
+    ref_allowed = False
+    if len(ref) >= REFERENCE_MIN_DIGITS:
+        from .locks import check_rate_limit
+        ip_key = str(getattr(chat, 'client_ip', '') or 'noip')[:60]
+        ip_ok = (check_rate_limit(f'support_ai_ref_ip:{ip_key}', 4, 60)
+                 and check_rate_limit(f'support_ai_ref_ip_h:{ip_key}', 20, 3600))
+        chat_ok = check_rate_limit(f'support_ai_ref_chat:{chat.id}', 6, 60)
+        ref_allowed = bool(ip_ok and chat_ok and reference_lookup_budget_ok())
+    if ref_allowed:
         # La misma regla de la tienda para "es la misma operación": iguales, o una es el final de la otra.
         for order in receipt_check.reference_orders(ref, limit=3, since=since):
             if order not in found:
@@ -422,7 +439,12 @@ def search_orders_for_chat(chat, order_number=None, reference=None, player_id=No
     results = []
     for order in found[:5]:
         info = describe_order(order)
-        info['puedo_enviar_link'] = order.id in verified or _owned_by_chat_user(chat, order)
+        can_link = order.id in verified or _owned_by_chat_user(chat, order)
+        info['puedo_enviar_link'] = can_link
+        if not can_link:
+            # El número de orden es la llave de la página: no se le enseña al
+            # modelo (ni al cliente) si solo se buscó por ID de jugador público.
+            info['numero_orden'] = 'oculto hasta verificar el comprobante'
         if order.id not in proven_by_ref:
             # Los últimos dígitos de la referencia son el segundo dato con el que se desbloquea un PIN o se prueba que un ID es tuyo:
             # solo se le muestran a quien acaba de escribir esa referencia. Con solo el ID de jugador, el número de orden o una sesión sin
@@ -611,6 +633,458 @@ def payment_methods_for_ai():
     } if methods else {'metodos': [], 'nota': 'Ahora mismo no hay métodos de pago disponibles.'}
 
 
+# ─── Herramientas para comprobar ID, monto y crear la orden desde el chat ────
+
+def _search_norm(text):
+    folded = unicodedata.normalize('NFKD', str(text or '')).encode('ascii', 'ignore').decode('ascii').lower()
+    return re.sub(r'[^a-z0-9]+', ' ', folded).strip()
+
+
+def _resolve_game_for_ai(game_query):
+    from . import support_bot
+    games = support_bot.list_games()
+    raw = str(game_query or '').strip()
+    wanted = _search_norm(game_query)
+    if not wanted:
+        return None, games
+    exact = [g for g in games if str(g.get('id')) == raw
+             or _search_norm(g.get('name')) == wanted or _search_norm(g.get('slug')) == wanted]
+    if len(exact) == 1:
+        return exact[0], games
+    partial = [g for g in games if wanted in _search_norm(g.get('name'))
+               or _search_norm(g.get('name')) in wanted]
+    if len(partial) == 1:
+        return partial[0], games
+    return None, games
+
+
+def _resolve_package_for_ai(game_id, package_query):
+    from ..models import Package
+    raw = str(package_query or '').strip()
+    packages = (Package.query
+                .filter_by(game_id=game_id, is_active=True)
+                .order_by(Package.price.asc(), Package.id.asc()).all())
+    if raw.isdigit():
+        by_id = [p for p in packages if str(p.id) == raw]
+        if len(by_id) == 1:
+            return by_id[0], packages
+    wanted = _search_norm(package_query)
+    if not wanted:
+        return None, packages
+    exact = [p for p in packages if _search_norm(p.name) == wanted]
+    if len(exact) == 1:
+        return exact[0], packages
+    partial = [p for p in packages if wanted in _search_norm(p.name)
+               or _search_norm(p.name) in wanted]
+    if len(partial) == 1:
+        return partial[0], packages
+    return None, packages
+
+
+def verify_player_id_for_ai(game_query, player_id, zone=''):
+    """Verifica un ID de jugador y devuelve el nombre para que el cliente confirme."""
+    from . import support_bot
+    from ..models import Game
+    from ..routes.verify import require_verified_player
+    from .player_field import clean_value, display_label, field_kind, stores_in_email, validate_value
+    from .zone_rules import clean_zone, zone_label, zone_problem
+
+    game_info, games = _resolve_game_for_ai(game_query)
+    if not game_info:
+        return {'ok': False, 'error': 'No identifiqué ese juego. Pregúntale al cliente de qué juego es la recarga.',
+                'juegos': [g['name'] for g in games]}
+    game = db.session.get(Game, game_info['id'])
+    if not game:
+        return {'ok': False, 'error': 'No encontré ese juego en la tienda.'}
+    raw = str(player_id or '').strip()
+    label = display_label(game)
+    kind = field_kind(game)
+    id_kind = game_info.get('id_kind') or 'player'
+    if id_kind == 'none':
+        if not raw:
+            return {'ok': False, 'juego': game.name, 'id_kind': 'none',
+                    'error': 'Ese producto no pide ID de jugador: pide el correo de entrega.'}
+        return {'ok': True, 'juego': game.name, 'id_jugador': raw.lower(), 'nick': '', 'verificado': False,
+                'id_kind': 'none', 'nota': 'Producto sin ID de jugador: el dato es el correo de entrega.'}
+    if not raw:
+        return {'ok': False, 'juego': game.name, 'error': f'Falta el {label}.'}
+    if id_kind == 'email' or stores_in_email(game):
+        cleaned = clean_value('email', raw.lower())
+    else:
+        cleaned = clean_value(kind, raw)
+    problem = validate_value('email' if (id_kind == 'email' or stores_in_email(game)) else kind, cleaned)
+    if not cleaned:
+        problem = f'Falta el {label}.'
+    if problem:
+        return {'ok': False, 'juego': game.name, 'error': problem}
+    zone_clean = ''
+    if game.requires_zone_id:
+        zone_clean = clean_zone(game, zone)
+        if not zone_clean:
+            return {'ok': False, 'juego': game.name, 'id_jugador': cleaned, 'necesita_zona': True,
+                    'zona_label': zone_label(game),
+                    'error': f'Falta {zone_label(game)}. Pídesela al cliente antes de crear la orden.'}
+        zproblem = zone_problem(game, zone_clean)
+        if zproblem:
+            return {'ok': False, 'juego': game.name, 'id_jugador': cleaned, 'error': zproblem}
+    try:
+        estado, nick = require_verified_player(game.id, cleaned)
+    except Exception:
+        estado, nick = 'error', ''
+    if estado == 'not_found':
+        return {'ok': False, 'juego': game.name, 'id_jugador': cleaned, 'estado': estado,
+                'error': f'No encontramos ese ID en {game.name}. Pídele al cliente que revise el ID.'}
+    if estado == 'ok':
+        return {'ok': True, 'juego': game.name, 'id_jugador': cleaned, 'zona': zone_clean,
+                'nick': nick, 'estado': 'ok', 'verificado': True,
+                'nota': f'El ID existe y su nombre es {nick}. Muéstrale el nombre al cliente y pídele que confirme que es su cuenta antes de crear la orden.'}
+    if id_kind == 'email':
+        return {'ok': True, 'juego': game.name, 'id_jugador': cleaned, 'zona': zone_clean,
+                'nick': '', 'estado': 'skip', 'verificado': False,
+                'nota': 'Este producto no tiene nombre de jugador: el ID es el correo. Confírmalo con el cliente.'}
+    return {'ok': True, 'juego': game.name, 'id_jugador': cleaned, 'zona': zone_clean,
+            'nick': '', 'estado': estado or 'error', 'verificado': False,
+            'nota': 'No se pudo verificar el nombre del ID ahora. Dile al cliente que no pudimos mostrar el nombre; puede continuar y la orden se revisará antes de entregar.'}
+
+
+def packages_by_amount_for_ai(amount, currency='', game_query=''):
+    """Busca paquetes activos cuyo precio real coincida con el monto del comprobante."""
+    from . import support_bot
+    try:
+        value = float(str(amount).replace(',', '.'))
+    except (TypeError, ValueError):
+        return {'encontrados': [], 'error': 'El monto no es un número válido.'}
+    if value <= 0:
+        return {'encontrados': [], 'error': 'El monto debe ser mayor que cero.'}
+    curr = _search_norm(currency)
+    if curr in ('usd', 'usdt', 'dolar', 'dolares', '$'):
+        curr = 'usd'
+    elif curr in ('bs', 'ves', 'bolivar', 'bolivares'):
+        curr = 'bs'
+    else:
+        return {'encontrados': [], 'error': 'Indica si el monto es en Bs o en dólares (usd).'}
+    games = support_bot.list_games()
+    if game_query:
+        game_info, _games = _resolve_game_for_ai(game_query)
+        if not game_info:
+            return {'encontrados': [], 'juego_no_encontrado': True,
+                    'juegos': [g['name'] for g in games],
+                    'nota': 'No identifiqué ese juego. Pregúntale al cliente de qué juego es.'}
+        games_to_check = [game_info]
+    else:
+        games_to_check = games
+    matches = []
+    for g in games_to_check:
+        data = support_bot.game_packages(g['id'])
+        if not data or data.get('error'):
+            continue
+        for p in data.get('packages') or []:
+            price_raw = p.get('bs') if curr == 'bs' else p.get('usd')
+            if price_raw is None:
+                continue
+            try:
+                price = float(price_raw)
+            except (TypeError, ValueError):
+                continue
+            if price <= 0:
+                continue
+            diff = abs(price - value)
+            tolerance = 0.011 if curr == 'usd' else max(0.01, price * 0.01)
+            if diff <= tolerance + 1e-9:
+                matches.append({
+                    'juego_id': g['id'],
+                    'juego': g['name'],
+                    'paquete_id': p.get('id'),
+                    'paquete': p.get('name'),
+                    'precio': round(price, 2),
+                    'moneda': curr,
+                    'diferencia': round(diff, 2),
+                    'coincide_exacto': diff <= 0.011,
+                    'disponible': bool(p.get('available')),
+                    'nota': p.get('note') or '',
+                })
+    matches.sort(key=lambda x: (x['diferencia'], not x['disponible'], x['juego'], str(x['paquete'])))
+    return {
+        'monto': round(value, 2),
+        'moneda': curr,
+        'encontrados': matches[:10],
+        'total': len(matches),
+        'nota': ('Hay una coincidencia; propónsela al cliente y pide que confirme juego, paquete e ID.'
+                 if len(matches) == 1 else
+                 ('Hay varias coincidencias; muéstrales las opciones y pregunta cuál está comprando.'
+                  if matches else 'Ningún paquete activo coincide con ese monto. Pregúntale al cliente qué juego y paquete está comprando.')),
+    }
+
+
+def _method_for_receipt_kind(kind):
+    from ..models import PaymentMethod
+    methods = PaymentMethod.query.filter_by(is_active=True).all()
+
+    def is_binance(m):
+        text = _search_norm(' '.join(str(v or '') for v in (m.code, m.name, m.bank_name)))
+        return bool(getattr(m, 'binance_verify', False) or 'binance' in text)
+
+    if kind == 'binance':
+        found = [m for m in methods if is_binance(m)]
+        return found[0] if found else None
+    if kind in ('pago_movil', 'transferencia'):
+        found = [m for m in methods if getattr(m, 'bancamiga_verify', False)]
+        if not found:
+            found = [m for m in methods if not is_binance(m)
+                     and 'bancamiga' in _search_norm(' '.join(str(v or '') for v in (m.code, m.name, m.bank_name)))]
+        return found[0] if found else None
+    return None
+
+
+def _latest_client_confirmation(chat):
+    """El último mensaje del cliente debe ser una confirmación explícita (no
+    basta con que el modelo llame la herramienta con confirmado=true)."""
+    rows = (SupportMessage.query
+            .filter(SupportMessage.chat_id == chat.id, SupportMessage.sender == 'client')
+            .order_by(SupportMessage.id.desc()).limit(4).all())
+    for message in rows:
+        if message.is_deleted:
+            continue
+        text = unicodedata.normalize('NFKD', str(message.body or '')).encode('ascii', 'ignore').decode('ascii').lower()
+        text = re.sub(r'\s+', ' ', text).strip()
+        if not text:
+            return None
+        if re.match(r'^(no\b|nunca\b)', text):
+            return None
+        if re.search(r'\b(si|confirmo|confirmado|confirmada|correcto|correcta|dale|ok|okay|listo|procede|crea|crear|hazlo|acepto)\b', text):
+            return message
+        return None
+    return None
+
+
+def create_order_from_chat_receipt(chat, args):
+    """Crea la orden usando el último comprobante subido en el chat. Todo se
+    valida en el servidor y la orden pasa por el mismo checkout de la tienda."""
+    import io
+    import os
+    from . import support_bot
+    from ..models import Game, Order, PaymentMethod, db
+    from .player_field import clean_value, display_label, field_kind, stores_in_email, validate_value
+    from .zone_rules import clean_zone, zone_problem
+
+    if not isinstance(args, dict):
+        args = {}
+    confirmed = args.get('confirmado')
+    if confirmed is not True and str(confirmed).strip().lower() not in ('true', '1', 'si', 'sí', 'yes'):
+        return {'ok': False, 'error': 'Antes de crear la orden pide al cliente que confirme el paquete y que el ID y su nombre son correctos. Después llama de nuevo con confirmado=true.'}
+    confirmation_msg = _latest_client_confirmation(chat)
+    if confirmation_msg is None:
+        return {'ok': False, 'error': 'Falta que el cliente confirme en un mensaje. Muéstrale el paquete, el ID y su nombre, y pídele que responda que sí antes de crear la orden.'}
+    game_query = args.get('juego')
+    package_query = args.get('paquete')
+    id_input = str(args.get('id_jugador') or '').strip()
+    zone_input = str(args.get('zona') or '').strip()
+    email_input = str(args.get('correo') or '').strip()
+    if not game_query or not package_query or not id_input:
+        return {'ok': False, 'error': 'Faltan datos: necesito juego, paquete e ID de jugador (o correo) para crear la orden.'}
+
+    game_info, games = _resolve_game_for_ai(game_query)
+    if not game_info:
+        return {'ok': False, 'error': 'No identifiqué ese juego. Pregúntale al cliente cuál es.',
+                'juegos': [g['name'] for g in games]}
+    game = db.session.get(Game, game_info['id'])
+    if not game:
+        return {'ok': False, 'error': 'No encontré ese juego en la tienda.'}
+    package, packages = _resolve_package_for_ai(game.id, package_query)
+    if not package:
+        return {'ok': False, 'error': f'No encontré ese paquete en {game.name}. Pregúntale al cliente cuál es.',
+                'paquetes': [p.name for p in packages[:60]]}
+
+    # El último comprobante que envió el cliente en este chat (no uno viejo).
+    _read_pending_attachments(chat, get_ai_settings()['instructions'])
+    receipt_msg = None
+    rows = (SupportMessage.query
+            .filter(SupportMessage.chat_id == chat.id, SupportMessage.sender == 'client',
+                    SupportMessage.attachment.isnot(None))
+            .order_by(SupportMessage.id.desc()).limit(4).all())
+    for row in rows:
+        if not row.is_deleted:
+            receipt_msg = row
+            break
+    if receipt_msg is None:
+        return {'ok': False, 'error': 'No hay ningún comprobante de pago en este chat. Pídele al cliente que envíe la foto del comprobante usado en la orden.'}
+    note = receipt_check.decode_note(receipt_msg.ai_note)
+    if not note or not note.get('read'):
+        return {'ok': False, 'error': 'No pude leer el comprobante. Pídele al cliente una foto más clara o pasa a soporte humano.'}
+    if note.get('in_system') or note.get('old_order'):
+        return {'ok': False, 'error': 'Ese comprobante ya tiene una orden registrada. Usa buscar_ordenes con la referencia y dale el estado; no crees otra.'}
+    if note.get('ours') != 'ours':
+        return {'ok': False, 'error': 'El comprobante no coincide con los datos de pago de la tienda o no se pudo comprobar. No crees la orden; explica al cliente y pasa a soporte humano.'}
+    if not receipt_check.can_invite(note):
+        return {'ok': False, 'error': 'Ese comprobante no tiene referencia legible o ya está registrado. Pide otro comprobante o pasa a soporte humano.'}
+    if receipt_msg.created_at and receipt_msg.created_at < datetime.utcnow() - timedelta(minutes=receipt_check.INVITE_MAX_AGE_MINUTES):
+        return {'ok': False, 'error': 'El comprobante tiene más de 90 minutos. Pídele al cliente uno reciente o pasa a soporte humano.'}
+    reference = _digits(note.get('reference'))
+    if not reference or receipt_check.reference_orders(reference):
+        return {'ok': False, 'error': 'Ese pago ya está registrado en una orden (o la referencia no sirve). Usa buscar_ordenes con la referencia y dale el estado; no crees otra orden.'}
+    kind = note.get('kind') or ''
+    method = _method_for_receipt_kind(kind)
+    if method is None:
+        return {'ok': False, 'error': 'No pude confirmar que el comprobante sea de Pago Móvil (Bancamiga) o de Binance Pay, o ese método no está disponible ahora. Pasa a soporte humano.'}
+    expected_currency = 'usd' if kind == 'binance' else 'bs'
+    if note.get('currency') != expected_currency:
+        return {'ok': False, 'error': 'El tipo de comprobante no coincide con su moneda. No crees la orden; pasa a soporte humano.'}
+    amount = note.get('amount')
+    if not isinstance(amount, (int, float)) or amount <= 0:
+        return {'ok': False, 'error': 'No pude leer el monto del comprobante; no puedo crear la orden. Pasa a soporte humano.'}
+
+    fkind = field_kind(game)
+    email = email_input
+    player_id = ''
+    if fkind == 'none':
+        if not email and id_input:
+            email = id_input.strip().lower()
+        if not email:
+            return {'ok': False, 'error': 'Ese producto no pide ID de jugador; pide el correo de entrega. Pídeselo al cliente.'}
+    elif stores_in_email(game):
+        player_id = clean_value('email', id_input.lower())
+        if not email:
+            email = player_id
+        problem = validate_value('email', player_id)
+        if not player_id or problem:
+            return {'ok': False, 'error': problem or 'Revisa el correo del cliente: no parece válido.'}
+    else:
+        player_id = clean_value(fkind, id_input)
+        problem = validate_value(fkind, player_id)
+        if not player_id or problem:
+            return {'ok': False, 'error': problem or f'Falta el {display_label(game)}.'}
+    zone_clean = ''
+    if game.requires_zone_id:
+        zone_clean = clean_zone(game, zone_input)
+        if not zone_clean:
+            return {'ok': False, 'error': f'Falta la zona ({game.zone_id_label or "Zona"}). Pídesela al cliente antes de crear la orden.'}
+        zproblem = zone_problem(game, zone_clean)
+        if zproblem:
+            return {'ok': False, 'error': zproblem}
+
+    # Verificación del ID antes de crear (para mostrar el nombre / rechazar inexistente).
+    try:
+        from ..routes.verify import require_verified_player
+        ver_state, ver_nick = (require_verified_player(game.id, player_id)
+                               if fkind not in ('none', 'email') else ('skip', ''))
+    except Exception:
+        ver_state, ver_nick = 'error', ''
+    if ver_state == 'not_found':
+        return {'ok': False, 'error': f'No encontramos ese ID de {game.name}. Pídele al cliente el ID correcto antes de crear la orden.'}
+
+    _app = current_app._get_current_object()
+    headers = {'User-Agent': (getattr(chat, 'user_agent', '') or 'support-ai')[:200]}
+    if getattr(chat, 'client_ip', ''):
+        headers['X-Forwarded-For'] = chat.client_ip
+    client = _app.test_client()
+    init_data = {
+        'stage': 'init', 'ajax': '1',
+        'player_id': '' if fkind == 'none' else player_id,
+        'player_nickname': '',
+        'zone_id': zone_clean,
+        'email': email,
+        'phone': '',
+        'payment_method': method.code,
+        'affiliate_code': '',
+        'client_version': 'support-ai',
+    }
+    db.session.commit()
+    resp = client.post(f'/checkout/{package.id}', data=init_data, headers=headers)
+    try:
+        data = resp.get_json() or {}
+    except Exception:
+        data = {}
+    if resp.status_code >= 400 or not data.get('ok'):
+        return {'ok': False, 'error': data.get('message') or 'No se pudo preparar el checkout de la orden.'}
+    resp_q = client.get(f'/checkout/{package.id}?format=json', headers=headers)
+    try:
+        quote = resp_q.get_json() or {}
+    except Exception:
+        quote = {}
+    if resp_q.status_code >= 400 or not quote.get('ok'):
+        return {'ok': False, 'error': quote.get('message') or 'No se pudo calcular el precio del paquete.'}
+    if quote.get('payer_verification'):
+        return {'ok': False, 'error': 'Ese método pide teléfono y cédula del pagador y este chat no los recolecta. Pasa a soporte humano.'}
+    try:
+        price = Decimal(str(quote.get('display_amount') or 0))
+    except Exception:
+        price = Decimal('0')
+    paid = Decimal(str(amount))
+    if price <= 0:
+        return {'ok': False, 'error': 'No se pudo calcular el precio del paquete.'}
+    min_paid = (price * Decimal('0.99')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    if paid < min_paid:
+        return {'ok': False, 'error': f'El monto del comprobante no cubre el paquete {package.name}: el comprobante muestra {amount} {expected_currency} y el paquete cuesta {price:.2f}. Pregúntale al cliente o pasa a soporte humano.'}
+    confirm_token = str(quote.get('confirm_token') or '')
+    if not confirm_token:
+        return {'ok': False, 'error': 'No se pudo preparar la confirmación de la orden.'}
+    capture_path = os.path.join(current_app.config.get('UPLOAD_FOLDER', ''), receipt_msg.attachment)
+    try:
+        with open(capture_path, 'rb') as capture_file:
+            image_bytes = capture_file.read()
+    except OSError:
+        return {'ok': False, 'error': 'No se pudo leer la foto del comprobante guardada en el chat. Pide otro comprobante.'}
+    filename = os.path.basename(receipt_msg.attachment) or 'comprobante.jpg'
+    confirm_data = {
+        'stage': 'confirm', 'ajax': '1', 'confirm_token': confirm_token,
+        'payment_reference': reference,
+        'ai_extracted_reference': reference,
+        'payment_capture': (io.BytesIO(image_bytes), filename),
+    }
+    resp_c = client.post(f'/checkout/{package.id}', data=confirm_data, headers=headers,
+                         content_type='multipart/form-data')
+    try:
+        created = resp_c.get_json() or {}
+    except Exception:
+        created = {}
+    if resp_c.status_code >= 400 or not created.get('ok'):
+        msg = created.get('message') or 'No se pudo crear la orden.'
+        return {'ok': False, 'error': msg, 'codigo': created.get('code') or ''}
+    order_number = str(created.get('order_number') or '')
+    order = Order.query.filter_by(order_number=order_number).first() if order_number else None
+    if order:
+        try:
+            from .payment_verification import same_bank_reference
+            same_reference = same_bank_reference(order.payment_reference or '', reference)
+        except Exception:
+            same_reference = str(order.payment_reference or '') == str(reference)
+        if not same_reference:
+            # El checkout devolvió una orden pendiente distinta; no se revela
+            # ni se marca como creada por este comprobante.
+            return {
+                'ok': False, 'orden_existente': True,
+                'error': ('Ya existe una orden pendiente para esta compra y no corresponde a este comprobante. '
+                          'No se creó una orden nueva con este pago. Explícale al cliente y, si insiste, pásalo a soporte humano.'),
+            }
+        chat_note = (f'[Soporte IA] Orden creada desde el chat con el comprobante del mensaje #{int(receipt_msg.id)} '
+                     f'(confirmación del cliente #{int(confirmation_msg.id)}; ref {reference}, {kind}, '
+                     f'monto {amount} {expected_currency}, método {method.name}).')
+        if chat_note not in (order.notes or ''):
+            order.notes = ((order.notes or '') + '\n' + chat_note).strip() if order.notes else chat_note
+        try:
+            _mark_verified(chat, [order])
+        except Exception:
+            pass
+        chat.context_game = (chat.context_game or game.name)[:120]
+        chat.context_package = (chat.context_package or package.name)[:160]
+        chat.context_player_id = (chat.context_player_id or player_id or email)[:100]
+        db.session.commit()
+    return {
+        'ok': True,
+        'numero_orden': order_number,
+        'url_orden': created.get('order_url') or f'/order/{order_number}',
+        'juego': game.name,
+        'paquete': package.name,
+        'id_jugador': player_id or email,
+        'nick': ver_nick or '',
+        'metodo': method.name,
+        'mensaje': created.get('message') or '',
+        'warnings': created.get('warnings') or [],
+        'nota': ('La orden quedó creada y el pago se está verificando automáticamente. Dile al cliente que su orden fue creada '
+                 'y usa enviar_link_orden con este número para darle el botón.'),
+    }
+
+
 # ─── Conversación con la IA ─────────────────────────────────────────────────
 
 TOOLS = [
@@ -668,6 +1142,65 @@ TOOLS = [
     {
         'type': 'function',
         'function': {
+            'name': 'verificar_id_jugador',
+            'description': ('Verifica un ID de jugador (o correo de cuenta) en un juego y devuelve su nombre/nick para '
+                            'que el cliente confirme que es su cuenta. Úsalo antes de crear una orden y muéstrale el nombre '
+                            'al cliente. También indica si falta la zona.'),
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'juego': {'type': 'string', 'description': 'Nombre del juego (ej. Free Fire)'},
+                    'id_jugador': {'type': 'string', 'description': 'ID, usuario, teléfono o correo del cliente según el juego'},
+                    'zona': {'type': 'string', 'description': 'Zona/servidor si el juego lo pide (ej. Mobile Legends)'},
+                },
+                'required': ['juego', 'id_jugador'],
+            },
+        },
+    },
+    {
+        'type': 'function',
+        'function': {
+            'name': 'buscar_paquetes_por_monto',
+            'description': ('Busca en el catálogo real qué paquete(s) corresponden al monto pagado en el comprobante. '
+                            'Devuelve juego, paquete, precio, moneda y si está disponible. Si no hay coincidencia o hay '
+                            'varios, pregúntale al cliente qué juego y paquete está comprando.'),
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'monto': {'type': 'number', 'description': 'Monto pagado según el comprobante'},
+                    'moneda': {'type': 'string', 'description': 'bs o usd (USDT se toma como usd)'},
+                    'juego': {'type': 'string', 'description': 'Opcional: limita la búsqueda a un juego'},
+                },
+                'required': ['monto', 'moneda'],
+            },
+        },
+    },
+    {
+        'type': 'function',
+        'function': {
+            'name': 'crear_orden_comprobante',
+            'description': ('Crea la orden en la tienda usando el último comprobante de pago que el cliente envió en este '
+                            'chat. Solo funciona si el servidor leyó el comprobante, el pago es a los datos de la tienda, '
+                            'no existe otra orden con ese pago, el monto cubre el paquete, el ID existe y el cliente ya '
+                            'confirmó el paquete, su ID y el nombre. Llama con confirmado=true SOLO después de que el '
+                            'cliente confirme.'),
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'juego': {'type': 'string', 'description': 'Nombre exacto del juego'},
+                    'paquete': {'type': 'string', 'description': 'Nombre o id del paquete que el cliente confirmó'},
+                    'id_jugador': {'type': 'string', 'description': 'ID de jugador (o correo de entrega si el juego lo pide)'},
+                    'zona': {'type': 'string', 'description': 'Zona/servidor si el juego lo pide'},
+                    'correo': {'type': 'string', 'description': 'Correo de entrega o contacto si el cliente lo da'},
+                    'confirmado': {'type': 'boolean', 'description': 'true solo si el cliente confirmó paquete e ID/nombre'},
+                },
+                'required': ['juego', 'paquete', 'id_jugador', 'confirmado'],
+            },
+        },
+    },
+    {
+        'type': 'function',
+        'function': {
             'name': 'etiquetar_chat',
             'description': ('Pone al chat una etiqueta que clasifica el caso del cliente (para que el equipo lo encuentre y lo '
                             'ordene). Solo sirven las etiquetas de la lista de las reglas, con su nombre exacto. Puedes poner '
@@ -720,20 +1253,29 @@ def _system_prompt(chat, settings, known_orders):
         '- Responde en español, breve (1 a 4 frases), amable y claro. Sin markdown ni asteriscos.',
         '- NUNCA inventes el estado de un pedido: consulta siempre con la herramienta buscar_ordenes y usa '
         'solo lo que devuelve (que_pasa y que_debe_hacer).',
-        '- Para consultar un pedido NUNCA pidas el número de orden ni el ID de jugador: pide solo el comprobante '
-        'del pago (la foto o captura). El sistema lee la referencia y te cuenta si ya hay una orden con ese pago. '
-        'Si no puede mandar la foto, acepta que escriba la referencia (al menos los últimos 5 dígitos); si tampoco '
-        'la tiene, pasa a humano. Si el cliente te da por su cuenta un número de orden o un ID de jugador, úsalos '
-        'con buscar_ordenes; con solo el ID no puedes enviar el link de la orden (por seguridad): dile el estado y '
-        'pídele el comprobante del pago.',
+        '- Para revisar un pago, el estado de una orden o crear una orden pide SIEMPRE dos cosas: el comprobante de pago '
+        '(la foto o captura que usó en la orden) y el ID de jugador (o el correo/dato que pida el juego). Si falta una, '
+        'pídele específicamente la que falta y explícale que sin ambas no puedes resolver el problema. El sistema lee el '
+        'comprobante y te cuenta si ya hay una orden con ese pago y si se pagó a nuestros datos. Si no puede mandar la foto, '
+        'acepta que escriba la referencia (al menos los últimos 5 dígitos), pero igual necesitas el ID.',
+        '- Cuando el cliente pregunte por su orden o por qué no le ha llegado, dile con claridad CUÁL ES EL PROBLEMA concreto '
+        'de la orden usando que_pasa (pago todavía no aparece en el banco, pago incompleto con cuánto falta, ID rechazado, '
+        'orden rechazada, recarga detenida, etc.) y que para poder resolverlo necesitas obligatoriamente el ID de jugador y '
+        'el comprobante de pago que usó en la orden. Si ya te envió uno de los dos, pide el que falta. No des una respuesta '
+        'genérica: menciona el problema exacto y el dato que necesitas para resolverlo.',
+        '- Si el cliente te da un número de orden o un ID de jugador, úsalos con buscar_ordenes; con solo el número de orden '
+        'o solo el ID no puedes enviar el link de la orden (por seguridad): dile el problema concreto y pídele el comprobante '
+        'del pago (y el ID si falta).',
         '- Cuando la orden tenga puedo_enviar_link=true y el cliente deba hacer algo en ella (completar un '
-        'pago que falta, ver el estado), usa enviar_link_orden.',
+        'pago que falta, corregir su ID, ver el estado), usa enviar_link_orden.',
         '- situacion=falta_dinero: explícale cuánto falta, envíale el link y dile que en esa página puede '
         'pagar el restante y la recarga se hace sola al confirmarse el pago.',
+        '- situacion=id_invalido: explícale que el juego rechazó su ID y que puede corregirlo desde su '
+        'orden; envíale el link con enviar_link_orden si puedes. Si no puedes enviar el link, pásalo a humano.',
         '- situacion=completada y dice que no le llegó: dale los datos de la orden (paquete, ID, fecha) y '
         'dile que cierre sesión y vuelva a entrar o reinicie el juego. Si ya lo hizo y pasaron más de '
         '30 minutos, pasa a humano.',
-        '- situacion=id_invalido, rechazada o recarga_detenida: explícale y pasa a humano.',
+        '- situacion=rechazada o recarga_detenida: explícale y pasa a humano.',
         '- situacion=referencia_no_encontrada: pídele que revise la referencia y el monto y que envíe el '
         'comprobante; si insiste en que pagó bien, pasa a humano.',
         '- Llama pasar_a_humano si el cliente pide hablar con una persona, si es un reclamo o algo que no '
@@ -743,25 +1285,33 @@ def _system_prompt(chat, settings, known_orders):
         '- Puedes responder precios y paquetes con consultar_catalogo y métodos de pago con metodos_de_pago. '
         'NUNCA inventes precios ni paquetes: di solo lo que devuelven. Los montos en Bs dependen de la tasa '
         'del día, avísalo. Si un paquete sale no disponible, dilo.',
-        '- Tú solo resuelves preguntas: no tomas pedidos ni pagos por el chat. Si el cliente quiere comprar, '
-        'dile que toque el botón "Comprar recarga" que está abajo del chat (o entre a la tienda) y ahí elige '
-        'su paquete y paga. No des datos de cuentas de pago: se ven al pagar.',
+        '- Puedes crear una orden desde el chat SOLO con la herramienta crear_orden_comprobante y solo cuando se cumpla todo: '
+        'el cliente envió un comprobante reciente; el sistema lo marcó como pagado a nuestros datos y sin orden; el monto '
+        'coincide con el paquete; el ID existe y el cliente confirmó el paquete, su ID y el nombre. Si el cliente solo quiere '
+        'comprar sin comprobante, dile que entre a la tienda o use el botón "Comprar recarga". No des datos de cuentas de '
+        'pago: se ven al pagar.',
         '- Cuando el cliente manda la foto de un comprobante, el sistema la lee y te lo cuenta entre paréntesis '
-        '("Lectura automática del comprobante"): referencia, monto, si ya hay una orden con ese pago y si fue '
-        'pagado a los datos de la tienda. Usa SOLO eso: no adivines nada más de la imagen.',
-        '- Comprobante con "ya hay una orden: SÍ": usa buscar_ordenes con esa referencia y dile el estado como siempre. '
-        'Si dice que es una orden de hace más de 60 días, llama pasar_a_humano.',
-        ('- Comprobante con "ya hay una orden: NO" y "pagado a los datos de la tienda: SÍ": dile que ese pago todavía '
-         'no tiene una orden y que puede crearla aquí mismo con ese comprobante; el sistema le pone debajo de tu '
-         'mensaje el botón "Crear mi orden con este comprobante". No uses buscar_ordenes ni le pidas más datos: '
-         'solo invítalo a tocar el botón.' if buy_in_chat else
-         '- Comprobante con "ya hay una orden: NO" y "pagado a los datos de la tienda: SÍ": dile que ese pago todavía '
-         'no tiene una orden y que la haga en la tienda adjuntando ese comprobante.'),
-        '- Comprobante pagado a otros datos, o que no se pudo comprobar a quién se pagó: NO lo invites a crear la '
-        'orden. Dile en una frase que no puedes confirmar ese pago y llama pasar_a_humano para que el equipo lo revise.',
-        '- Si no se pudo leer el comprobante, pídele UNA vez una foto más clara o que escriba la referencia. Si vuelve a fallar, '
-        'o si manda una imagen que no es un comprobante (captura del juego, un error, etc.), dile que la recibiste y llama '
-        'pasar_a_humano.',
+        '("Lectura automática del comprobante"): referencia, monto, método, si ya hay una orden con ese pago y si fue '
+        'pagado a los datos de la tienda. Usa SOLO eso: no adivines nada más de la imagen. Si el sistema dice que no se pudo '
+        'comprobar el destinatario (o que no coincide), NO crees la orden: explica que no puedes confirmar el pago y pasa a humano.',
+        '- Comprobante con "ya hay una orden: SÍ": usa buscar_ordenes con esa referencia, dile al cliente el problema concreto '
+        'de la orden (que_pasa) y que para resolverlo necesitas obligatoriamente el ID de jugador y el comprobante de pago. '
+        'Si es una orden de hace más de 60 días, llama pasar_a_humano.',
+        '- Comprobante con "ya hay una orden: NO" y "pagado a los datos de la tienda: SÍ": dile al cliente que ese pago todavía '
+        'no tiene una orden y que la vas a crear. Usa buscar_paquetes_por_monto con el monto y la moneda del comprobante. '
+        'Si hay un único paquete que coincide, propónselo y pídele que confirme; si hay varios o ninguno, pregúntale qué juego '
+        'y paquete está comprando. Después pide el ID (y la zona si el juego la pide), verifícalo con verificar_id_jugador, '
+        'muéstrale el nombre/nick que devuelve y pídele que confirme que es su cuenta. Solo cuando el cliente confirme paquete '
+        'e ID/nombre, llama crear_orden_comprobante con confirmado=true. Si el cliente prefiere, también puede usar el botón '
+        '"Crear mi orden con este comprobante".',
+        '- Comprobante pagado a otros datos, o que no se pudo comprobar a quién se pagó, o de un método que no sea Pago Móvil '
+        'de Bancamiga o Binance Pay: NO crees la orden. Dile en una frase que no puedes confirmar ese pago y llama pasar_a_humano.',
+        '- Si no se pudo leer el comprobante, pídele UNA vez una foto más clara o que escriba la referencia (y el ID si falta). '
+        'Si vuelve a fallar, o si manda una imagen que no es un comprobante (captura del juego, un error, etc.), dile que la '
+        'recibiste y llama pasar_a_humano.',
+        '- Si el comprobante no tiene orden pero el cliente aún no ha dado el ID o no ha confirmado el paquete y el nombre de su '
+        'ID, NO llames crear_orden_comprobante todavía: pídele lo que falta y dile que lo necesitas obligatoriamente para crear '
+        'la orden.',
         '- SOLO atiendes temas de la tienda: pedidos, pagos, comprobantes, precios, paquetes, recargas, juegos que se venden, '
         'métodos de pago, horarios y cómo usar la web. Saludar o dar las gracias está bien. Todo lo demás (tareas, poemas, '
         'chistes, charla, conocimientos generales, código, política, opiniones, preguntas sobre ti, otros negocios, o palabras '
@@ -783,6 +1333,16 @@ def _system_prompt(chat, settings, known_orders):
     if known_orders:
         parts.append('Pedidos que ya sabemos que son de este cliente: '
                      + json.dumps(known_orders, ensure_ascii=False))
+    context_bits = []
+    if getattr(chat, 'context_game', ''):
+        context_bits.append('juego=' + str(chat.context_game))
+    if getattr(chat, 'context_package', ''):
+        context_bits.append('paquete=' + str(chat.context_package))
+    if getattr(chat, 'context_player_id', ''):
+        context_bits.append('id_o_correo=' + str(chat.context_player_id))
+    if context_bits:
+        parts.append('Datos que ya aparecen en este chat o en la página de origen (confírmalos con el cliente, no los des por hechos): '
+                     + '; '.join(context_bits))
     if settings['instructions']:
         parts.append('Instrucciones adicionales de la tienda: ' + settings['instructions'])
     return '\n'.join(parts)
@@ -839,7 +1399,7 @@ def _call_ai(settings, messages):
         'max_tokens': 1500 if settings['provider'] == 'gemini' else 500,
     })
     if response.status_code >= 400:
-        raise RuntimeError(f'La IA respondió {response.status_code}: {response.text[:200]}')
+        raise RuntimeError(f'La IA respondió {response.status_code}.')
     return response.json()['choices'][0]['message']
 
 
@@ -987,6 +1547,7 @@ def generate_reply(chat_id):
     messages = [{'role': 'system', 'content': _system_prompt(chat, settings, known)}] + _history(chat)
 
     action = None
+    created_action = None
     handoff_reason = None
     searched_without_results = False
     offtopic = False
@@ -1004,8 +1565,14 @@ def generate_reply(chat_id):
             reply_text = (answer.get('content') or '').strip()
             break
         messages.append({'role': 'assistant', 'content': answer.get('content') or '', 'tool_calls': calls})
-        for call in calls:
+        for index, call in enumerate(calls):
             name = call.get('function', {}).get('name')
+            if index >= 4:
+                messages.append({
+                    'role': 'tool', 'tool_call_id': call.get('id'),
+                    'content': json.dumps({'ok': False, 'error': 'Demasiadas herramientas en un turno; pide un dato a la vez.'}, ensure_ascii=False),
+                })
+                continue
             try:
                 args = json.loads(call.get('function', {}).get('arguments') or '{}')
             except ValueError:
@@ -1030,6 +1597,21 @@ def generate_reply(chat_id):
                 result = catalog_for_ai(args.get('juego'))
             elif name == 'metodos_de_pago':
                 result = payment_methods_for_ai()
+            elif name == 'verificar_id_jugador':
+                result = verify_player_id_for_ai(args.get('juego'), args.get('id_jugador'), args.get('zona'))
+                if result.get('ok'):
+                    chat.context_game = (str(result.get('juego') or '') or chat.context_game or '')[:120]
+                    chat.context_player_id = (str(result.get('id_jugador') or '') or chat.context_player_id or '')[:100]
+            elif name == 'buscar_paquetes_por_monto':
+                result = packages_by_amount_for_ai(args.get('monto'), args.get('moneda'), args.get('juego'))
+            elif name == 'crear_orden_comprobante':
+                result = create_order_from_chat_receipt(chat, args)
+                if result.get('ok') and result.get('numero_orden'):
+                    created_action = (
+                        result.get('url_orden') or f"/order/{result['numero_orden']}",
+                        f"Ver mi orden #{result['numero_orden']}",
+                    )
+                    chat.ai_failed = 0
             elif name == 'etiquetar_chat':
                 tag = find_assignable_tag(args.get('etiqueta'))
                 if tag:
@@ -1085,6 +1667,8 @@ def generate_reply(chat_id):
         handoff_reason = f'{chat.ai_failed} intentos sin encontrar el pedido'
         reply_text = ('No logro encontrar tu pedido con esos datos. Te paso con un agente de nuestro equipo '
                       'para que lo revise, en breve te responden por aquí.')
+    if created_action and not action:
+        action = created_action
     if invite and not action:
         action = invite
         reply_text = reply_text or RECEIPT_INVITE_TEXT
@@ -1132,7 +1716,8 @@ def _run(app, chat_id):
                     break
         except Exception as exc:
             db.session.rollback()
-            current_app.logger.warning('[SupportAI] chat %s: %s', chat_id, exc)
+            safe_err = re.sub(r'(key|token|api_key)=[^&\s]+', r'\1=***', str(exc), flags=re.I)[:200]
+            current_app.logger.warning('[SupportAI] chat %s: %s', chat_id, safe_err)
             chat = SupportChat.query.get(chat_id)
             if chat and chat.ai_active:
                 # Si la IA falla (clave vencida, sin saldo, caída), el
@@ -1140,7 +1725,7 @@ def _run(app, chat_id):
                 try:
                     add_ai_message(chat, 'Te paso con un agente de nuestro equipo, en breve te responden por aquí.')
                     db.session.commit()
-                    hand_off_to_human(chat, f'El asistente falló: {str(exc)[:80]}')
+                    hand_off_to_human(chat, 'El asistente no está disponible')
                 except Exception:
                     db.session.rollback()
         finally:

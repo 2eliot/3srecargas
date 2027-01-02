@@ -16,6 +16,7 @@ modelo: referencia, monto y los veredictos. Nunca el texto libre de la imagen
 
 import json
 import re
+import unicodedata
 from datetime import datetime, timedelta
 
 from sqlalchemy import or_
@@ -119,16 +120,61 @@ def _same_id(a, b):
     return len(long_) - len(short) == 1 and long_.startswith(short)
 
 
-def our_identifiers(instructions=''):
-    """Teléfonos, cédulas, cuentas y correos de la tienda."""
-    numbers, emails = set(), set()
-    for method in PaymentMethod.query.filter_by(is_active=True).all():
+def _fold(text):
+    return unicodedata.normalize('NFKD', str(text or '')).encode('ascii', 'ignore').decode('ascii').lower()
+
+
+def _method_is_binance(method):
+    text = _fold(' '.join(str(v or '') for v in (
+        getattr(method, 'code', ''), getattr(method, 'name', ''), getattr(method, 'bank_name', '')
+    )))
+    return bool(getattr(method, 'binance_verify', False) or 'binance' in text)
+
+
+def _methods_for_kind(kind):
+    methods = PaymentMethod.query.filter_by(is_active=True).all()
+    if kind == 'binance':
+        return [m for m in methods if _method_is_binance(m)]
+    if kind in ('pago_movil', 'transferencia'):
+        others = [m for m in methods if not _method_is_binance(m)]
+        banc = [m for m in others if getattr(m, 'bancamiga_verify', False)]
+        return banc or others
+    return methods
+
+
+_BANK_STOPWORDS = {'banco', 'universal', 'pago', 'movil', 'pay', 'usdt', 'transferencia', 'metodo', 'metodos'}
+
+
+def _bank_tokens(value):
+    words = re.findall(r'[a-z]{4,}', _fold(value))
+    return {w for w in words if w not in _BANK_STOPWORDS}
+
+
+def our_identifiers(instructions='', kind=None):
+    """Teléfonos, cédulas, cuentas, correos y bancos de la tienda (según el tipo de pago)."""
+    numbers, emails, banks = set(), set(), set()
+    methods = _methods_for_kind(kind) if kind else PaymentMethod.query.filter_by(is_active=True).all()
+    for method in methods:
         for value in (method.contact_phone, method.id_number, method.pay_id, method.contact_email):
             numbers |= _number_candidates(value)
             emails |= {e.lower() for e in _EMAIL.findall(str(value or ''))}
+        if kind in ('pago_movil', 'transferencia', None):
+            for value in (method.bank_name, method.name, method.code):
+                banks |= _bank_tokens(value)
     numbers |= _number_candidates(instructions)
     emails |= {e.lower() for e in _EMAIL.findall(str(instructions or ''))}
-    return {'numbers': numbers, 'emails': emails}
+    return {'numbers': numbers, 'emails': emails, 'banks': banks}
+
+
+def _binance_identifiers(instructions=''):
+    methods = _methods_for_kind('binance')
+    pay_ids, emails = set(), set()
+    for method in methods:
+        pay_ids |= _number_candidates(method.pay_id)
+        emails |= {e.lower() for e in _EMAIL.findall(str(method.contact_email or ''))}
+    pay_ids |= _number_candidates(instructions)
+    emails |= {e.lower() for e in _EMAIL.findall(str(instructions or ''))}
+    return pay_ids, emails
 
 
 def compare_with_our_data(details, instructions=''):
@@ -140,12 +186,36 @@ def compare_with_our_data(details, instructions=''):
     - 'unknown': no se leyó a quién se pagó, o los datos se contradicen entre sí,
       o la tienda no tiene datos con los que comparar. Lo revisa una persona.
 
-    Solo teléfono, cédula y correo pueden contradecir: son datos que se leen y
-    comparan sin ambigüedad. Un número de cuenta u otro código que no esté en la
-    lista simplemente no cuenta (podría ser una cuenta que el dueño no anotó)."""
-    ours = our_identifiers(instructions)
-    numbers, emails = ours['numbers'], ours['emails']
+    Se compara según el tipo de pago: Pago Móvil contra teléfono, cédula/RIF y
+    banco; Binance Pay contra correo o Pay ID. Un dato de otro método no debe
+    hacer pasar un comprobante."""
+    kind = str(details.get('kind') or '').strip().lower()
+    ours = our_identifiers(instructions, kind)
+    numbers, emails, banks = ours['numbers'], ours['emails'], ours['banks']
     matched, mismatched = [], []
+
+    if kind == 'binance':
+        pay_ids, binance_emails = _binance_identifiers(instructions)
+        account = str(details.get('payee_account') or '').strip().lower()
+        if account:
+            if '@' in account:
+                found = _EMAIL.findall(account)
+                if found and binance_emails:
+                    (matched if found[0] in binance_emails else mismatched).append('email')
+            else:
+                digits = _digits(account)
+                if len(digits) >= 5 and pay_ids:
+                    (matched if digits in pay_ids else mismatched).append('account')
+        if str(details.get('currency') or '').strip().lower() == 'bs':
+            mismatched.append('currency')
+        # En Binance no aplican teléfono ni cédula del beneficiario.
+        if matched and not mismatched:
+            verdict = 'ours'
+        elif mismatched and not matched:
+            verdict = 'not_ours'
+        else:
+            verdict = 'unknown'
+        return {'verdict': verdict, 'matched': matched, 'mismatched': mismatched}
 
     raw_phone = _digits(details.get('payee_phone'))
     phone = _phone_key(raw_phone)
@@ -160,6 +230,14 @@ def compare_with_our_data(details, instructions=''):
     if len(cedula) >= 6 and pool_ids:
         (matched if any(_same_id(cedula, n) for n in pool_ids) else mismatched).append('id')
 
+    payee_bank = str(details.get('payee_bank') or '').strip()
+    if payee_bank and banks and kind in ('pago_movil', 'transferencia', ''):
+        payee_fold = _fold(payee_bank)
+        if any(token in payee_fold or payee_fold in token for token in banks):
+            matched.append('bank')
+        else:
+            mismatched.append('bank')
+
     account = str(details.get('payee_account') or '').strip().lower()
     if account:
         if '@' in account:
@@ -171,7 +249,13 @@ def compare_with_our_data(details, instructions=''):
             if len(digits) >= 6 and digits in numbers:
                 matched.append('account')
 
-    if matched and not mismatched:
+    if kind in ('pago_movil', 'transferencia') and str(details.get('currency') or '').strip().lower() == 'usd':
+        mismatched.append('currency')
+
+    # El banco solo (sin teléfono, cédula/cuenta o correo) no basta para dar
+    # por bueno un comprobante: se exige al menos un dato fuerte del destinatario.
+    strong_match = any(key in matched for key in ('phone', 'id', 'account', 'email'))
+    if strong_match and not mismatched:
         verdict = 'ours'
     elif mismatched and not matched:
         verdict = 'not_ours'
@@ -200,6 +284,9 @@ def analyze(result, instructions=''):
         'amount': round(float(amount), 2) if isinstance(amount, (int, float)) else None,
         'currency': details.get('currency') if details.get('currency') in ('bs', 'usd') else '',
         'kind': kind,
+        'date': str(details.get('date') or '')[:10],
+        'time': str(details.get('time') or '')[:5],
+        'issuer_bank': str(details.get('issuer_bank') or '')[:60],
         'in_system': bool(orders),
         # Ya hay orden, pero tan vieja que el asistente no la puede consultar: la ve una persona.
         'old_order': bool(orders) and all(o.created_at and o.created_at < cutoff for o in orders),
@@ -246,6 +333,8 @@ def note_for_model(text):
         'not_ours': 'NO, el destinatario no coincide con nuestros datos',
         'unknown': 'NO SE PUDO COMPROBAR (no se leyó bien el destinatario o los datos se contradicen)',
     }.get(note.get('ours'), 'NO SE PUDO COMPROBAR'))
+    if note.get('mismatched'):
+        parts.append('datos que no coinciden: ' + ', '.join(str(x) for x in note['mismatched'][:4]))
     return '(Lectura automática del comprobante: ' + '; '.join(parts) + '.)'
 
 

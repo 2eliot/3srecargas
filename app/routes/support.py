@@ -92,6 +92,28 @@ def _messages_payload(chat, after_id=0):
     return [support_service.serialize_message(m) for m in messages]
 
 
+def _maybe_send_player_fix_reply(chat, body=''):
+    """Si la orden vinculada al chat (o el número de orden que escribió el
+    cliente) está esperando que corrija su ID, le agrega al chat el aviso con
+    el enlace directo a su orden. Se manda una sola vez por orden."""
+    try:
+        suggestion = support_bot.player_fix_reply_for_message(chat, body)
+        if not suggestion:
+            return None
+        action_url = suggestion.get('action_url') or ''
+        if action_url and SupportMessage.query.filter_by(chat_id=chat.id, action_url=action_url).first():
+            return None
+        return support_service.add_auto_reply(
+            chat,
+            suggestion.get('body') or '',
+            action_url=action_url or None,
+            action_label=suggestion.get('action_label'),
+        )
+    except Exception:
+        current_app.logger.exception('[Support] no se pudo enviar el aviso para corregir el ID')
+        return None
+
+
 @support_bp.errorhandler(SupportError)
 def _handle_support_error(error):
     response = jsonify({'ok': False, 'error': error.message, 'expired': error.status == 410})
@@ -222,8 +244,11 @@ def start():
     ai_handles = support_ai.should_handle(chat)
     if is_new and not ai_handles:
         notify_support_chat_opened(chat)
+    ai_scheduled = False
     if first_message and ai_handles and not data.get('has_attachment'):
-        support_ai.schedule_reply(chat)
+        ai_scheduled = support_ai.schedule_reply(chat)
+    if first_message and not ai_scheduled and not data.get('has_attachment'):
+        _maybe_send_player_fix_reply(chat, first_message)
 
     support_service.mark_read_by_client(chat)
 
@@ -269,6 +294,7 @@ def send_message():
     message = support_service.add_client_message(chat, data.get('body'))
     if not support_ai.schedule_reply(chat):
         notify_support_client_message(chat, message)
+        _maybe_send_player_fix_reply(chat, getattr(message, 'body', '') or '')
 
     return jsonify({
         'ok': True,
@@ -293,6 +319,7 @@ def send_attachment():
     # El asistente lee la referencia del comprobante y busca la orden.
     if not support_ai.schedule_reply(chat):
         notify_support_client_message(chat, message)
+        _maybe_send_player_fix_reply(chat, getattr(message, 'body', '') or '')
 
     return jsonify({
         'ok': True,

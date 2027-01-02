@@ -20,7 +20,13 @@ from ..models import db, Game, Package, Order, Affiliate, AffiliateCommission, P
 from ..models import Setting
 from ..models import OrderMiniGameOpportunity
 from ..utils.availability import get_purchase_block_reason
-from ..utils.order_processing import approve_order, order_qualifies_for_auto_fulfillment
+from ..utils.order_processing import (
+    approve_order,
+    delivery_reset_blocker,
+    order_qualifies_for_auto_fulfillment,
+    reset_order_delivery_for_player_fix,
+)
+from ..utils.order_states import order_blocked_cause, order_needs_player_fix
 from ..utils.order_pause import CUSTOMER_MESSAGE as PAUSED_CUSTOMER_MESSAGE, order_paused_now
 from ..utils.minigames import (
     ensure_minigame_opportunity,
@@ -50,6 +56,7 @@ from ..utils.payment_verification import (
     normalize_reference_key,
     normalize_reference_last5,
     payment_method_uses_payer_identity_verification,
+    same_bank_reference,
     stamp_verified_payment,
     underpaid_payment_note,
     verify_order_payment,
@@ -64,11 +71,33 @@ from ..utils.binance_pay import (
 from ..utils.timezone import now_ve_naive
 from ..utils.notifications import notify_order_created
 from ..utils.player_field import clean_value, field_kind, stores_in_email, validate_value
-from ..utils.zone_rules import clean_zone, zone_problem
+from ..utils.zone_rules import clean_zone, zone_digits, zone_problem
 from ..utils.locks import acquire_lock, check_rate_limit, client_ip, release_lock
 from ..utils.order_access import is_own_order, reference_tail_matches, remember_own_order
 from ..utils.email_domains import email_domain_problem
 from ..utils.order_blocks import active_block as active_order_block
+
+
+def _can_modify_order(order):
+    """True si este navegador/cliente puede MODIFICAR la orden (corregir ID,
+    etc.): la creó en este navegador, pertenece a la cuenta logueada, o ya
+    desbloqueó la orden con los últimos dígitos de su referencia."""
+    if order is None:
+        return False
+    try:
+        if is_own_order(order.order_number):
+            return True
+    except Exception:
+        pass
+    try:
+        if current_user and current_user.is_authenticated and current_user.__class__.__name__ == 'User':
+            if getattr(order, 'user_id', None) and order.user_id == current_user.id:
+                return True
+            if getattr(order, 'account_user_id', None) and order.account_user_id == current_user.id:
+                return True
+    except Exception:
+        pass
+    return False
 
 
 def _digits_only(value):
@@ -88,6 +117,9 @@ def _normalize_game_player_id(game, value):
     kind = field_kind(game)
     return clean_value(kind, str(value or '').strip())
 from ..utils.reference_extraction import extract_reference_from_image_bytes, extract_reference_from_image_path
+from ..utils.receipt_payment_match import evaluate_receipt_method_mismatch
+from ..utils.receipt_notice import build_receipt_notice, extraction_is_clear_not_receipt, not_receipt_message
+from ..utils.referencias_pagos import capture_meta_json, mercantil_capture_note
 from ..utils.auth_accounts import attach_matching_orders_to_customer, extract_customer_identifier_for_game, get_or_create_scoped_customer, is_account_user
 
 checkout_bp = Blueprint('checkout_bp', __name__)
@@ -117,6 +149,9 @@ ORDERS_PER_IP_PER_MINUTE = 3
 ORDERS_PER_IP_PER_HOUR = 30
 COMPLETE_PAYMENT_PER_ORDER_PER_HOUR = 12
 COMPLETE_PAYMENT_PER_IP_PER_HOUR = 40
+# Corrección del ID cuando el proveedor lo rechazó: por orden y por IP.
+FIX_PLAYER_ID_PER_ORDER_PER_HOUR = 6
+FIX_PLAYER_ID_PER_IP_PER_HOUR = 20
 AUTO_VERIFY_PER_IP_PER_MINUTE = 120
 
 # Lock en base de datos: solo 1 solicitud a Pabilo al mismo tiempo. Un
@@ -234,6 +269,20 @@ def auto_verify_and_process_order(order, force=False, customer_request=False):
             'next_retry_in_seconds': 120,
             'noop': True,
             'paused': True,
+        }
+
+    if order_needs_player_fix(order):
+        # El proveedor rechazó el ID/zona: no se vuelve a consultar ni a
+        # reintentar solo hasta que el cliente lo corrija en su orden.
+        return {
+            'ok': True,
+            'checked': False,
+            'verified': True,
+            'payment_verified': True,
+            'blocked_cause': 'player',
+            'message': 'El ID de jugador no es válido. Corrígelo en tu orden para reintentar la recarga.',
+            'stop_polling': True,
+            'noop': True,
         }
 
     if order.awaiting_payment_completion:
@@ -433,9 +482,9 @@ def auto_verify_and_process_order(order, force=False, customer_request=False):
                 'stop_polling': True,
             }
 
-        if verification.get('message'):
+        if verification.get('message') or verification.get('admin_detail'):
             existing_notes = order.notes or ''
-            auto_note = f"[{provider_label}] {verification['message']}"
+            auto_note = f"[{provider_label}] {verification.get('admin_detail') or verification['message']}"
             if auto_note not in existing_notes:
                 order.notes = (existing_notes + '\n' + auto_note).strip()
                 db.session.commit()
@@ -486,28 +535,24 @@ def _start_immediate_payment_check(order_id, app):
     ).start()
 
 
-def find_existing_pending_order(package_id, payment_method, user_id=None, player_id=None, email=None):
-    """Return a recent pending order that likely represents the same checkout attempt."""
-    cutoff = datetime.utcnow() - timedelta(hours=2)
-    query = Order.query.filter(
-        Order.package_id == package_id,
-        Order.payment_method == payment_method,
-        Order.status == 'pending',
-        Order.created_at >= cutoff,
-    )
-
-    identity_filters = []
-    if user_id:
-        identity_filters.append(Order.user_id == user_id)
-    if player_id:
-        identity_filters.append(Order.player_id == player_id)
-    if email:
-        identity_filters.append(Order.email == email)
-
-    if not identity_filters:
+def find_existing_pending_order(package_id, payment_method, user_id=None, player_id=None, email=None, reference=None):
+    """Devuelve una orden pendiente reciente SOLO si es del mismo pago
+    (misma referencia). Antes bastaba el ID de jugador (público) o el correo y
+    se devolvía el número de orden de otra persona."""
+    ref = str(reference or '').strip()
+    if not ref:
         return None
-
-    return query.filter(or_(*identity_filters)).order_by(Order.id.desc()).first()
+    cutoff = datetime.utcnow() - timedelta(hours=2)
+    rows = (Order.query
+            .filter(Order.package_id == package_id,
+                    Order.payment_method == payment_method,
+                    Order.status == 'pending',
+                    Order.created_at >= cutoff)
+            .order_by(Order.id.desc()).limit(20).all())
+    for order in rows:
+        if same_bank_reference(order.payment_reference or '', ref):
+            return order
+    return None
 
 
 def resolve_discount_code(code):
@@ -828,6 +873,28 @@ def checkout(package_id):
     checkout_data = session.get('checkout_data') or {}
     checkout_confirm_tokens = session.get('checkout_confirm_tokens') or {}
     pkg_key = str(package_id)
+
+    # Cambio automático de método desde la pantalla de pago (cuando la IA detecta
+    # que el comprobante no corresponde al método elegido).
+    method_override = (request.args.get('payment_method') or '').strip().lower()
+    if request.method == 'GET' and method_override:
+        override_method = PaymentMethod.query.filter_by(code=method_override, is_active=True).first()
+        current_method_code = (
+            ((checkout_data.get(pkg_key) or {}).get('payment_method') or session.get('last_payment_method') or '')
+            .strip().lower()
+        )
+        if override_method and override_method.code.lower() != current_method_code:
+            entry = dict(checkout_data.get(pkg_key) or {})
+            entry['payment_method'] = override_method.code
+            checkout_data[pkg_key] = entry
+            session['checkout_data'] = checkout_data
+            session['last_payment_method'] = override_method.code
+            flash(
+                f'Cambiamos automáticamente tu método de pago a {override_method.name} '
+                'porque el comprobante corresponde a ese método.',
+                'warning',
+            )
+            return redirect(url_for('checkout_bp.checkout', package_id=package_id))
 
     # El código se guarda por paquete en checkout_data cuando vienes desde index
     affiliate_code = ((checkout_data.get(pkg_key) or {}).get('affiliate_code') or '').strip()
@@ -1211,14 +1278,63 @@ def checkout(package_id):
             else:
                 payment_reference_input = (request.form.get('payment_reference') or '').strip()
                 if not payment_reference_input:
-                    return _confirm_fail('Debes ingresar la referencia del pago.', 'danger')
+                    return _confirm_fail(
+                        'Debes ingresar la referencia del pago. Sin la referencia no se puede verificar la orden.',
+                        'danger',
+                    )
 
         ai_extracted_reference = ''
-        if not _binance_auto and capture_path:
+        extraction_result = {}
+        if capture_path:
             extraction_result = extract_reference_from_saved_capture(capture_path)
-            ai_extracted_reference = str(extraction_result.get('reference') or '').strip()[:255]
-            if not ai_extracted_reference:
-                ai_extracted_reference = str(request.form.get('ai_extracted_reference') or '').strip()[:255]
+            if not _binance_auto:
+                ai_extracted_reference = str(extraction_result.get('reference') or '').strip()[:255]
+                if not ai_extracted_reference:
+                    ai_extracted_reference = str(request.form.get('ai_extracted_reference') or '').strip()[:255]
+
+        # Si la IA esta SEGURA de que la foto no es un comprobante (selfie,
+        # paisaje, captura de juego...), no se crea la orden. Si tiene duda,
+        # se acepta como siempre para no bloquear comprobantes reales.
+        if extraction_is_clear_not_receipt(extraction_result):
+            if capture_path:
+                try:
+                    os.remove(os.path.join(current_app.config['UPLOAD_FOLDER'], capture_path))
+                except OSError:
+                    pass
+            return _confirm_fail(
+                not_receipt_message(extraction_result),
+                'danger', code='not_receipt',
+            )
+
+        # Si la IA reconocio con claridad que el comprobante es de otro metodo
+        # (por ejemplo Binance vs Pago Movil/Bancamiga), no se crea la orden con
+        # el metodo equivocado. Si hay un metodo activo que corresponde, se deja
+        # seleccionado para que el cliente solo vuelva a subir el comprobante.
+        receipt_mismatch = evaluate_receipt_method_mismatch(method_config, extraction_result) if extraction_result else None
+        if receipt_mismatch:
+            target_code = (receipt_mismatch.get('suggested_method_code') or '').strip()
+            target_method = PaymentMethod.query.filter_by(code=target_code, is_active=True).first() if target_code else None
+            if capture_path:
+                try:
+                    os.remove(os.path.join(current_app.config['UPLOAD_FOLDER'], capture_path))
+                except OSError:
+                    pass
+            if target_method and target_method.code.lower() != payment_method.lower():
+                entry = dict(checkout_data.get(pkg_key) or {})
+                entry['payment_method'] = target_method.code
+                checkout_data[pkg_key] = entry
+                session['checkout_data'] = checkout_data
+                session['last_payment_method'] = target_method.code
+                checkout_confirm_tokens.pop(pkg_key, None)
+                session['checkout_confirm_tokens'] = checkout_confirm_tokens
+                return _confirm_fail(
+                    receipt_mismatch.get('message') or f'Cambiamos tu metodo de pago a {target_method.name}.',
+                    'warning', code='method_switched',
+                )
+            return _confirm_fail(
+                receipt_mismatch.get('message') or 'El comprobante no corresponde al metodo de pago seleccionado.',
+                'danger', code='method_mismatch',
+            )
 
         # Dos envíos del MISMO pago a la vez (dos pestañas, un doble toque, o alguien probando) pasaban
         # los dos la revisión de "referencia repetida" antes de que cualquiera guardara su orden, y un solo
@@ -1312,6 +1428,7 @@ def checkout(package_id):
             user_id=user_id,
             player_id=player_id_value if not is_wallet else None,
             email=player_id_value if is_wallet else (data.get('email') or '').strip(),
+            reference=payment_reference_input,
         )
         if existing_pending:
             return _confirm_ok(existing_pending.order_number, 'Ya tienes una orden pendiente para esta compra. Te llevamos a su estado.', 'info')
@@ -1373,6 +1490,15 @@ def checkout(package_id):
             else:
                 payment_amount = _normalize_bs_checkout_amount(final_amount)
 
+        # Datos del comprobante para emparejar pagos de Mercantil en Bancamiga
+        # cuando el banco cambia la referencia (solo método Bancamiga).
+        _capture_meta_json = None
+        if method_config is not None and getattr(method_config, 'bancamiga_verify', False) and extraction_result:
+            _capture_meta_json = capture_meta_json(
+                extraction_result,
+                reference=ai_extracted_reference or payment_reference_input or '',
+            )
+
         # Nota interna (el cliente no la ve): deja rastro de que el ID no se
         # pudo verificar cuando el verificador estaba caído, para que el admin
         # lo revise antes de entregar. Se suma a la nota de pestaña vieja.
@@ -1383,6 +1509,10 @@ def checkout(package_id):
                 '(el verificador no respondió). Revisar el ID antes de entregar.'
             )
             _order_notes = f'{_order_notes}\n{_verification_note}'.strip() if _order_notes else _verification_note
+        if _capture_meta_json:
+            _mercantil_note = mercantil_capture_note(_capture_meta_json)
+            if _mercantil_note:
+                _order_notes = f'{_order_notes}\n{_mercantil_note}'.strip() if _order_notes else _mercantil_note
 
         order = Order(
             game_id=game.id,
@@ -1403,6 +1533,7 @@ def checkout(package_id):
             ai_extracted_reference=ai_extracted_reference or None,
             payment_amount=payment_amount,
             payment_currency=payment_currency,
+            capture_payment_meta=_capture_meta_json,
             payer_dni_type=payer_dni_type,
             payer_dni_number=payer_dni_number,
             payer_phone=payer_phone,
@@ -1738,6 +1869,15 @@ def order_status(order_number):
         and (order.discount.code or '').strip().upper() == AUTO_DISCOUNT_CODE
         and AUTO_DISCOUNT_NOTE_MARKER in (order.notes or '')
     )
+    needs_player_fix = order_needs_player_fix(order)
+    player_field_kind = field_kind(order.game) if order.game else 'numeric'
+    player_field_label = (order.game.player_label if order.game else '') or 'ID de jugador'
+    zone_label = ((order.game.zone_id_label if order.game else '') or '').strip() or 'Zone ID'
+    zone_max_digits = zone_digits(order.game) if order.game else None
+    player_verify_available = False
+    if order.game:
+        from .verify import verifiable_game_ids
+        player_verify_available = order.game.id in verifiable_game_ids()
 
     # Devolución del dinero (utils/order_refunds.py): solo existe en órdenes 'refunded'; el cliente ve el total devuelto y el comprobante.
     refund = refund_for_order(order)
@@ -1760,6 +1900,13 @@ def order_status(order_number):
         minigame_state=minigame_state,
         missing_amount_bs=missing_amount_bs,
         auto_discount_applied=auto_discount_applied,
+        needs_player_fix=needs_player_fix,
+        player_field_kind=player_field_kind,
+        player_field_label=player_field_label,
+        zone_label=zone_label,
+        zone_max_digits=zone_max_digits,
+        player_verify_available=player_verify_available,
+        can_modify_order=_can_modify_order(order),
         payment_method_details=method,
         pin_unlocked=pin_unlocked,
         pin_unlock_error=pin_unlock_error,
@@ -1831,6 +1978,7 @@ def order_auto_verify(order_number):
         'underpaid': result.get('underpaid', False),
         'missing_amount': result.get('missing_amount'),
         'message': PAUSED_CUSTOMER_MESSAGE if result.get('paused') else result.get('message', ''),
+        'needs_player_fix': result.get('blocked_cause') == 'player',
         'stop_polling': result.get('stop_polling', False),
         'next_retry_in_seconds': result.get('next_retry_in_seconds', 0),
         'status': order.status,
@@ -1907,6 +2055,21 @@ def order_complete_payment(order_number):
             )
         extraction = extract_reference_from_saved_capture(capture_path)
         ai_reference = str((extraction or {}).get('reference') or '').strip()
+        if extraction:
+            if extraction_is_clear_not_receipt(extraction):
+                return _reject_remainder(
+                    order, capture_path, manual_reference or '',
+                    not_receipt_message(extraction),
+                )
+            order_method = PaymentMethod.query.filter_by(
+                code=(order.payment_method or '').strip().lower()
+            ).first()
+            remainder_mismatch = evaluate_receipt_method_mismatch(order_method, extraction)
+            if remainder_mismatch:
+                return _reject_remainder(
+                    order, capture_path, manual_reference or ai_reference,
+                    remainder_mismatch.get('message_fixed') or remainder_mismatch.get('message'),
+                )
 
     candidate_references = []
     rejected_reason = None
@@ -2056,6 +2219,166 @@ def order_complete_payment(order_number):
         'covered': True,
         'message': PAUSED_CUSTOMER_MESSAGE if approval.get('paused') else approval.get('message', ''),
         'status': order.status,
+    })
+
+
+def _customer_player_fix_message(order, approval):
+    """Mensaje para el cliente al corregir el ID (sin nombres ni detalles
+    internos del proveedor)."""
+    if order.status == 'completed':
+        return '¡Listo! Tu recarga se completó con el ID corregido.'
+    if approval.get('paused'):
+        return PAUSED_CUSTOMER_MESSAGE
+    blocked = order_blocked_cause(order) if order.status == 'pending' else ''
+    if blocked == 'player':
+        return 'El proveedor volvió a rechazar el ID. Revisa que sea el correcto e inténtalo de nuevo.'
+    if blocked:
+        return 'Guardamos tu ID corregido. Nuestro equipo revisará tu orden.'
+    if order.status == 'approved':
+        return '¡Listo! Guardamos tu ID corregido y tu recarga sigue en proceso.'
+    return 'Guardamos tu ID corregido. Estamos reintentando tu recarga; actualiza en unos segundos.'
+
+
+@checkout_bp.route('/order/<order_number>/fix-player-id', methods=['POST'])
+def order_fix_player_id(order_number):
+    """El cliente corrige su ID (y zona si el juego la pide) cuando el
+    proveedor rechazó la recarga por ID/zona inválida. Guarda el dato, limpia
+    el bloqueo y reintenta la recarga automáticamente. El pago verificado, el
+    descuento y los montos no se tocan."""
+    order = Order.query.filter_by(order_number=order_number).first_or_404()
+    if order.status != 'pending' or not order_needs_player_fix(order):
+        return jsonify({'ok': False, 'message': 'Esta orden no necesita corrección de ID.'}), 400
+    if order_paused_now(order):
+        return jsonify({'ok': False, 'message': PAUSED_CUSTOMER_MESSAGE}), 400
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = {}
+
+    # Solo puede modificar la orden quien la creó en este navegador, su cuenta
+    # logueada o quien demuestre los últimos dígitos de la referencia pagada.
+    # Antes cualquiera con el número de orden podía cambiar el ID y desviar la recarga.
+    rate_limited = (
+        not check_rate_limit(f'fix_player_order:{order.id}', FIX_PLAYER_ID_PER_ORDER_PER_HOUR, 3600)
+        or not check_rate_limit(f'fix_player_ip:{client_ip()}', FIX_PLAYER_ID_PER_IP_PER_HOUR, 3600)
+    )
+    authorized = _can_modify_order(order)
+    if not authorized:
+        if rate_limited:
+            return jsonify({
+                'ok': False,
+                'message': 'Demasiados intentos con esta orden. Espera un rato o escríbenos por soporte.',
+            }), 429
+        if not reference_tail_matches(order, data.get('reference_tail')):
+            return jsonify({
+                'ok': False,
+                'needs_reference_tail': True,
+                'message': 'Para cambiar el ID de esta orden necesitas abrirla en el mismo navegador donde la compraste o escribir los últimos dígitos de la referencia con la que pagaste.',
+            }), 403
+        remember_own_order(order.order_number)
+
+    game = order.game
+    if not game:
+        return jsonify({'ok': False, 'message': 'No encontramos el juego de esta orden.'}), 400
+    kind = field_kind(game)
+    if kind == 'none':
+        return jsonify({'ok': False, 'message': 'Esta orden no usa ID de jugador.'}), 400
+
+    player_id = clean_value(kind, data.get('player_id', ''))
+    if not player_id:
+        return jsonify({'ok': False, 'message': f'Escribe tu {game.player_label}.'}), 400
+    problem = validate_value(kind, player_id)
+    if problem:
+        return jsonify({'ok': False, 'message': problem}), 400
+
+    old_player_id = (order.player_id or '').strip()
+    old_zone_id = (order.zone_id or '').strip()
+    new_zone_id = old_zone_id
+    if game.requires_zone_id:
+        new_zone_id = clean_zone(game, data.get('zone_id', ''))
+        zone_label = ((game.zone_id_label or '').strip() or 'Zone ID')
+        if not new_zone_id:
+            return jsonify({'ok': False, 'message': f'Debes ingresar tu {zone_label}.'}), 400
+        zone_problem_text = zone_problem(game, new_zone_id)
+        if zone_problem_text:
+            return jsonify({'ok': False, 'message': zone_problem_text}), 400
+
+    if rate_limited:
+        return jsonify({
+            'ok': False,
+            'message': 'Demasiados intentos con esta orden. Espera un rato o escríbenos por soporte.',
+        }), 429
+
+    blocker = delivery_reset_blocker(order)
+    if blocker:
+        return jsonify({
+            'ok': False,
+            'message': 'Tu orden tiene una recarga en curso. Espera un momento y vuelve a intentarlo.',
+        }), 409
+
+    order.player_id = player_id
+    if game.requires_zone_id:
+        order.zone_id = new_zone_id
+    order.player_nickname = None
+    reset_order_delivery_for_player_fix(order)
+
+    note_parts = []
+    if player_id != old_player_id:
+        note_parts.append(f'{game.player_label} actualizado de {old_player_id or "(vacío)"} a {player_id}.')
+    else:
+        note_parts.append(f'Se reintentó con el mismo {game.player_label} ({player_id}).')
+    if new_zone_id != old_zone_id:
+        zone_label = ((game.zone_id_label or '').strip() or 'Zone ID')
+        note_parts.append(f'{zone_label} actualizado de {old_zone_id or "(vacío)"} a {new_zone_id}.')
+    note = '[Cliente] ' + ' '.join(note_parts) + ' Se limpia el bloqueo por ID inválido y se reintenta la recarga automáticamente.'
+    if note not in (order.notes or ''):
+        order.notes = ((order.notes or '') + '\n' + note).strip()
+    order.updated_at = datetime.utcnow()
+
+    if player_id != old_player_id:
+        try:
+            identity_meta = extract_customer_identifier_for_game(game, player_id=player_id, email=order.email or '')
+            identifier_value = (identity_meta.get('identifier') or '').strip()
+            if identifier_value:
+                scoped_user = get_or_create_scoped_customer(
+                    scope_key=identity_meta['scope_key'],
+                    scope_label=identity_meta['scope_label'],
+                    raw_identifier=identifier_value,
+                    account_kind=identity_meta['account_kind'],
+                    contact_email=(order.email or '').strip(),
+                    phone=(order.phone or '').strip(),
+                )
+                if scoped_user:
+                    order.user_id = scoped_user.id
+                    attach_matching_orders_to_customer(
+                        scoped_user,
+                        game.id,
+                        identifier_value,
+                        identity_meta['account_kind'],
+                    )
+        except Exception:
+            current_app.logger.exception(
+                '[checkout] no se pudo actualizar el cliente tras corregir el ID de la orden %s',
+                order.order_number,
+            )
+
+    db.session.commit()
+    try:
+        approval = approve_order(order) or {}
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception(
+            '[checkout] error al reintentar la orden %s tras corregir el ID', order.order_number,
+        )
+        approval = {}
+    db.session.refresh(order)
+    blocked = order_blocked_cause(order) if order.status == 'pending' else ''
+    return jsonify({
+        'ok': True,
+        'status': order.status,
+        'status_label': order.status_label,
+        'needs_player_fix': blocked == 'player',
+        'message': _customer_player_fix_message(order, approval),
     })
 
 
@@ -2315,9 +2638,27 @@ def extract_payment_reference():
         filename=capture_file.filename,
     )
 
+    method_code = (request.form.get('payment_method') or '').strip().lower()
+    selected_method = PaymentMethod.query.filter_by(code=method_code, is_active=True).first() if method_code else None
+    receipt_notice = build_receipt_notice(extraction_result, selected_method)
+    receipt_mismatch = None if receipt_notice.get('not_receipt') else evaluate_receipt_method_mismatch(selected_method, extraction_result)
+
     status_code = 200 if extraction_result.get('ok') else 503
     return jsonify({
         'ok': extraction_result.get('ok', False),
         'reference': extraction_result.get('reference', ''),
         'message': extraction_result.get('message', ''),
+        'kind': extraction_result.get('kind', ''),
+        'currency': extraction_result.get('currency', ''),
+        'is_receipt': receipt_notice.get('is_receipt'),
+        'saw': receipt_notice.get('saw', ''),
+        'not_receipt': receipt_notice.get('not_receipt', False),
+        'not_receipt_message': receipt_notice.get('not_receipt_message', ''),
+        'needs_manual_reference': receipt_notice.get('needs_manual_reference', False),
+        'no_reference_message': receipt_notice.get('no_reference_message', ''),
+        'mismatch': bool(receipt_mismatch),
+        'mismatch_message': (receipt_mismatch or {}).get('message', ''),
+        'mismatch_message_fixed': (receipt_mismatch or {}).get('message_fixed', ''),
+        'suggested_method_code': (receipt_mismatch or {}).get('suggested_method_code', ''),
+        'suggested_method_name': (receipt_mismatch or {}).get('suggested_method_name', ''),
     }), status_code

@@ -105,7 +105,9 @@ from ..utils.order_processing import (
     PROVIDER_LABELS, approve_order, delivery_reset_blocker, force_approve_order_manually,
     get_order_backup_provider, get_order_effective_provider, get_revendedores_env,
     manual_backup_blocker, process_affiliate_commission, process_order_delivery,
+    reset_order_delivery_for_player_fix,
 )
+from ..utils.order_states import order_blocked_cause
 from ..utils.central_one import (
     CentralOneError, CentralOneUnknown, attach_delivered_codes, fetch_balance as fetch_central_one_balance,
     get_centralone_env, probe_codes_permission, sync_catalog as sync_central_one_catalog,
@@ -2203,9 +2205,13 @@ def order_update_player_id(order_id):
 
     try:
         if updated_player_id != original_player_id:
+            player_blocked = order_blocked_cause(order) == 'player'
             order.player_id = updated_player_id
             order.player_nickname = None
-            order.automation_response = None
+            if player_blocked:
+                reset_order_delivery_for_player_fix(order)
+            else:
+                order.automation_response = None
             order.updated_at = datetime.utcnow()
 
             note = f'[Admin] {order.game.player_label} actualizado de {original_player_id or "(vacío)"} a {updated_player_id}.'
@@ -2489,7 +2495,7 @@ def _run_admin_pabilo_reverification(order, reference=None, force_reference=Fals
             flash(message, category)
             return redirect(url_for('admin_bp.order_detail', order_id=order.id))
 
-        note = verification.get('message') or f'No se pudo re-verificar el pago en {provider_label}.'
+        note = verification.get('admin_detail') or verification.get('message') or f'No se pudo re-verificar el pago en {provider_label}.'
         if previous_verification['payment_verified_at'] or previous_verification['payment_verification_id']:
             for field, value in previous_verification.items():
                 setattr(order, field, value)

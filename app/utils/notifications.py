@@ -15,6 +15,7 @@ from app.utils.email_templates import (
     build_order_created_email,
     build_order_approved_email,
     build_order_completed_pin_email,
+    build_order_player_fix_email,
     build_order_rejected_email,
     build_order_refunded_email,
     build_admin_new_order_email,
@@ -154,6 +155,52 @@ def notify_order_rejected(order, package, game, reason=''):
         'Tu orden fue rechazada',
         push_body,
         url=_order_status_url(order),
+    )
+
+
+def _order_public_url(order, anchor=''):
+    """URL absoluta de la orden para correos/push. Usa el host del request si
+    existe; en segundo plano (scheduler) usa la URL pǧblica configurada o el
+    dominio principal de la tienda."""
+    path = f'/order/{order.order_number}' + (f'#{anchor}' if anchor else '')
+    try:
+        from flask import has_request_context, request
+        if has_request_context():
+            base = request.host_url.rstrip('/') or ''
+            if base.startswith('http://') and 'localhost' not in base and '127.0.0.1' not in base:
+                base = 'https://' + base[len('http://'):]
+            return base + path
+    except Exception:
+        pass
+    base = (get_setting('public_base_url', '') or get_setting('support_site_url', '')
+            or current_app.config.get('PUBLIC_BASE_URL', '') or 'https://3srecargas.com').strip().rstrip('/')
+    return base + path
+
+
+def notify_order_needs_player_fix(order):
+    """Avisa al cliente (correo + push) que el proveedor rechazó el ID/zona de
+    su recarga y que debe corregirlo en su orden; el pago sigue confirmado."""
+    app = _app()
+    game = getattr(order, 'game', None)
+    package = getattr(order, 'package', None)
+    label = (game.player_label if game else '') or 'ID de jugador'
+    order_url = _order_public_url(order, anchor='corregir-id')
+    if order.email:
+        subject, html, text = build_order_player_fix_email(order, package, game, order_url)
+        send_email_async(app, order.email, subject, html, text)
+
+    game_name = game.name if game else 'tu recarga'
+    push_body = (
+        f'Tu orden #{order.order_number} de {game_name} necesita que corrijas tu {label}. '
+        'Tu pago ya está confirmado: toca aquí para corregirlo y reintentar.'
+    )
+    if len(push_body) > 220:
+        push_body = push_body[:217].rstrip() + '…'
+    send_push_to_order_subscribers_async(
+        app, order.id,
+        'Corrige el ID de tu recarga',
+        push_body,
+        url=f'/order/{order.order_number}#corregir-id',
     )
 
 

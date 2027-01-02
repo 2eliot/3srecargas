@@ -17,6 +17,7 @@
 
     var ORDERS_KEY = '3s_orders';
     var SEEN_KEY = '3s_notif_seen';
+    var URGENT_DISMISSED_KEY = '3s_urgent_popup_dismissed';
     var MAX_ORDERS = 15;
     var POLL_MS = 60000;
     var FIRST_VISIT_WINDOW_MS = 7 * 24 * 3600 * 1000;
@@ -24,6 +25,11 @@
     var items = [];
     var unreadIds = {};      // avisos que estaban sin leer al abrir el panel
     var pollTimer = null;
+    var urgentPopupEl = null;
+    var urgentPopupItemId = '';
+    var urgentPopupChecked = false;
+    var urgentPopupPreviousFocus = null;
+    var focusNotifId = '';
 
     // ── almacenamiento (puede no estar disponible: modo privado, etc.) ───────
     function read(key) {
@@ -81,9 +87,29 @@
             item.order_state === 'rejected' || /-rejected$/.test(String(item.id || ''))
         );
     }
+    function isPlayerFixItem(item) {
+        return item && item.kind === 'order' && (
+            item.order_state === 'player' || /-player$/.test(String(item.id || ''))
+        );
+    }
+    // Popup urgente al entrar: solo mensajes del admin y órdenes pendientes
+    // que el cliente debe corregir/completar. Las rechazadas NO salen aquí:
+    // siguen apareciendo normal en la campana.
+    function isAdminMessageItem(item) {
+        return !!(item && item.kind === 'message' && item.order_number);
+    }
+    function isPendingFixItem(item) {
+        return !!(item && item.kind === 'order' && (
+            item.order_state === 'player' || item.order_state === 'incomplete'
+        ));
+    }
+    function isUrgentNotificationItem(item) {
+        return !!(item && item.id && (isAdminMessageItem(item) || isPendingFixItem(item)));
+    }
     function statusOf(item) {
         if (item.kind !== 'order') return 'neutral';
         if (isIncompleteItem(item)) return 'incomplete';
+        if (isPlayerFixItem(item)) return 'player';
         if (item.level === 'success') return 'ok';
         if (item.level === 'danger') return 'bad';
         return 'wait';
@@ -120,6 +146,170 @@
         return '';
     }
 
+    // ── popup de notificación urgente al entrar ─────────────────────────────
+    function urgentDismissedIds() {
+        var stored = read(URGENT_DISMISSED_KEY);
+        return Array.isArray(stored) ? stored : [];
+    }
+    function isUrgentDismissed(id) {
+        return !!id && urgentDismissedIds().indexOf(id) !== -1;
+    }
+    function markUrgentDismissed(id) {
+        if (!id) return;
+        var ids = urgentDismissedIds().filter(function (x) { return x !== id; });
+        ids.push(id);
+        write(URGENT_DISMISSED_KEY, ids.slice(-30));
+    }
+    function shouldOfferUrgentPopup() {
+        var path = (window.location && window.location.pathname) || '';
+        if (path.indexOf('/admin') === 0) return false;
+        if (path.indexOf('/checkout') === 0) return false;
+        return true;
+    }
+    function latestUrgentItem() {
+        var seen = lastSeen();
+        var best = null;
+        var bestTime = -1;
+        items.forEach(function (item) {
+            if (!isUrgentNotificationItem(item)) return;
+            if (isUrgentDismissed(item.id)) return;
+            var t = Date.parse(item.at) || 0;
+            if (t <= seen) return;  // ya se vio en la campana
+            if (t > bestTime) { best = item; bestTime = t; }
+        });
+        return best;
+    }
+    function ensureUrgentPopup() {
+        if (urgentPopupEl) return urgentPopupEl;
+        var overlay = document.createElement('div');
+        overlay.id = 'urgentOrderPopup';
+        overlay.className = 'urgent-notif-overlay';
+        overlay.hidden = true;
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+        overlay.setAttribute('aria-labelledby', 'urgentNotifTitle');
+        overlay.setAttribute('aria-describedby', 'urgentNotifText');
+
+        var card = document.createElement('div');
+        card.className = 'urgent-notif-card';
+
+        var close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'urgent-notif-close';
+        close.setAttribute('aria-label', 'Cerrar aviso');
+        close.textContent = '\u00d7';
+
+        var icon = document.createElement('div');
+        icon.className = 'urgent-notif-icon';
+        icon.setAttribute('aria-hidden', 'true');
+        icon.innerHTML = '<svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true" focusable="false">' +
+            '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"></path>' +
+            '<path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>';
+
+        var kicker = document.createElement('span');
+        kicker.className = 'urgent-notif-kicker';
+        kicker.textContent = 'Aviso importante de tu pedido';
+
+        var title = document.createElement('h3');
+        title.id = 'urgentNotifTitle';
+        title.textContent = 'Tienes una notificación urgente sobre tu última orden';
+
+        var desc = document.createElement('p');
+        desc.id = 'urgentNotifText';
+        desc.className = 'urgent-notif-text';
+        desc.textContent = 'Toca aquí para abrir la campana y ver el motivo.';
+
+        var action = document.createElement('button');
+        action.type = 'button';
+        action.className = 'urgent-notif-action';
+        action.textContent = 'Ver notificación';
+
+        card.appendChild(close);
+        card.appendChild(icon);
+        card.appendChild(kicker);
+        card.appendChild(title);
+        card.appendChild(desc);
+        card.appendChild(action);
+        overlay.appendChild(card);
+        document.body.appendChild(overlay);
+
+        close.addEventListener('click', function (ev) {
+            ev.stopPropagation();
+            closeUrgentPopup(true);
+        });
+        card.addEventListener('click', function () { openUrgentNotification(); });
+        action.addEventListener('click', function (ev) {
+            ev.stopPropagation();
+            openUrgentNotification();
+        });
+        overlay.addEventListener('click', function (ev) {
+            if (ev.target === overlay) closeUrgentPopup(true);
+        });
+        document.addEventListener('keydown', function (ev) {
+            if (ev.key === 'Escape' && urgentPopupEl && !urgentPopupEl.hidden) closeUrgentPopup(true);
+        });
+        urgentPopupEl = overlay;
+        return overlay;
+    }
+    function showUrgentPopup(item) {
+        urgentPopupItemId = (item && item.id) || '';
+        if (urgentPopupItemId) markUrgentDismissed(urgentPopupItemId);
+        var overlay = ensureUrgentPopup();
+        urgentPopupPreviousFocus = document.activeElement || null;
+        overlay.hidden = false;
+        window.requestAnimationFrame(function () {
+            if (urgentPopupEl) urgentPopupEl.classList.add('is-open');
+        });
+        document.body.classList.add('urgent-notif-popup-open');
+        var action = overlay.querySelector('.urgent-notif-action');
+        if (action) {
+            try { action.focus({ preventScroll: true }); } catch (e) {
+                try { action.focus(); } catch (_) {}
+            }
+        }
+    }
+    function closeUrgentPopup(restoreFocus) {
+        if (!urgentPopupEl || urgentPopupEl.hidden) return;
+        urgentPopupEl.classList.remove('is-open');
+        document.body.classList.remove('urgent-notif-popup-open');
+        urgentPopupItemId = '';
+        window.setTimeout(function () {
+            if (urgentPopupEl && !urgentPopupEl.classList.contains('is-open')) urgentPopupEl.hidden = true;
+        }, 220);
+        if (restoreFocus && urgentPopupPreviousFocus && typeof urgentPopupPreviousFocus.focus === 'function') {
+            try { urgentPopupPreviousFocus.focus(); } catch (e) {}
+        }
+        urgentPopupPreviousFocus = null;
+    }
+    function openUrgentNotification() {
+        var id = urgentPopupItemId;
+        closeUrgentPopup(false);
+        if (id) markUrgentDismissed(id);
+        openPanel(id);
+    }
+    function scheduleUrgentPopupCheck() {
+        if (!shouldOfferUrgentPopup()) return;
+        window.setTimeout(function () {
+            if (document.visibilityState === 'hidden') return;
+            if (urgentPopupEl && !urgentPopupEl.hidden) return;
+            if (!panel.hidden) return;
+            var item = latestUrgentItem();
+            if (item) showUrgentPopup(item);
+        }, 900);
+    }
+    function scrollToFocusNotif() {
+        if (!focusNotifId) return;
+        var nodes = listEl.querySelectorAll('[data-notif-id]');
+        for (var i = 0; i < nodes.length; i++) {
+            if (nodes[i].getAttribute('data-notif-id') === focusNotifId) {
+                try { nodes[i].scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {
+                    try { nodes[i].scrollIntoView(); } catch (_) {}
+                }
+                break;
+            }
+        }
+    }
+
     function render() {
         listEl.textContent = '';
         if (!items.length) {
@@ -133,8 +323,11 @@
             var href = safeHref(item.url);
             var row = document.createElement('li');
             var box = document.createElement(href ? 'a' : 'div');
+            box.setAttribute('data-notif-id', item.id || '');
             box.className = 'notif-item lvl-' + item.level + ' st-' + statusOf(item) +
                 (isRejectedItem(item) ? ' is-rejected' : '') +
+                (isPlayerFixItem(item) ? ' is-player-fix' : '') +
+                (focusNotifId && item.id === focusNotifId ? ' is-urgent-focus' : '') +
                 (unreadIds[item.id] ? ' is-unread' : '');
             if (href) {
                 box.href = href;
@@ -177,6 +370,7 @@
                 tailRejected.textContent = 'Toca aquí para ver tu orden.';
                 body.append(introRejected, reasonBox, tailRejected);
             } else {
+                if (isPlayerFixItem(item)) body.className += ' notif-body-player-fix';
                 body.textContent = item.body;
             }
             var time = document.createElement('p');
@@ -211,7 +405,8 @@
     }
 
     // ── abrir / cerrar ───────────────────────────────────────────────────────
-    function openPanel() {
+    function openPanel(focusId) {
+        focusNotifId = focusId || '';
         var seen = lastSeen();
         unreadIds = {};
         items.forEach(function (item) { if (Date.parse(item.at) > seen) unreadIds[item.id] = true; });
@@ -221,6 +416,7 @@
         // para bajar de nivel y dejar ver el panel encima.
         document.body.classList.add('notif-open');
         bell.setAttribute('aria-expanded', 'true');
+        if (focusNotifId) window.setTimeout(scrollToFocusNotif, 80);
         // Se marcan como leídas, pero esta vez siguen resaltadas para que se vea qué es nuevo.
         // Se guarda la hora del aviso más nuevo (del servidor), no la del reloj
         // del teléfono: un reloj adelantado ocultaría avisos nuevos.
@@ -236,6 +432,7 @@
         document.body.classList.remove('notif-open');
         bell.setAttribute('aria-expanded', 'false');
         unreadIds = {};
+        focusNotifId = '';
         updateBadge();
         if (returnFocus) bell.focus();
     }
@@ -290,6 +487,10 @@
             items = Array.isArray(data.items) ? data.items : [];
             if (!panel.hidden) render();
             updateBadge();
+            if (!urgentPopupChecked) {
+                urgentPopupChecked = true;
+                scheduleUrgentPopupCheck();
+            }
         }).catch(function () { /* sin red: se conserva lo último que se vio */ });
     }
 

@@ -40,7 +40,12 @@ from .code_crypto import decrypt_code_checked, encrypt_code
 from .minigames import ensure_minigame_opportunity
 from .notifications import notify_order_completed
 from .order_pause import order_paused_now, paused_result
-from .order_processing import get_order_centralone_items, process_affiliate_commission
+from .order_processing import (
+    classify_player_error,
+    get_order_centralone_items,
+    notify_player_fix_once,
+    process_affiliate_commission,
+)
 from .points import award_points_for_order
 
 CO_REQUEST_TIMEOUT = 30
@@ -65,7 +70,7 @@ CO_STUCK_HOURS = 24
 _HINTS = {
     'mapping': ('Revisa el mapeo de este paquete (Admin → Mapeo de proveedores) y vuelve a sincronizar el '
                 'catálogo de Central One. Luego dale Aprobar.'),
-    'player': 'Verifica el ID o el servidor del jugador con el cliente antes de reintentar.',
+    'player': 'El cliente puede corregir el ID desde su orden; si no, verifica el ID o el servidor del jugador antes de reintentar.',
     'config': 'Revisa la llave de Central One (CENTRALONE_API_KEY) y que tenga permiso para crear pedidos. Luego dale Aprobar.',
     'rejected': 'Central One no pudo entregar la recarga y no cobró nada. Dale Aprobar para reintentar.',
     'code_missing': ('Central One entregó el pedido pero no devolvió el código. Revísalo en su portal y dale '
@@ -530,6 +535,9 @@ def _blocked(order, auto_resp, steps, step_index, step, cause, error, label, cle
         note = f'{label} Central One rechazó la recarga: {error}. No se reintenta automáticamente.' + (f' {hint}' if hint else '')
         message = f'Central One rechazó la recarga en el paso {step_index + 1}: {error}. {hint}'.strip()
     _note(order, note)
+    if cause == 'player':
+        notify_player_fix_once(order, auto_resp)
+        order.updated_at = datetime.utcnow()
     _persist(order, auto_resp, steps)
     result = {
         'ok': False,
@@ -645,6 +653,9 @@ def _advance_step(order, auto_resp, steps, step_index, step, item, defaults, for
             auto_resp['blocked_cause'] = ''
             _note(order, f'{label} Reintento manual (intento {int(step.get("attempt") or 0) + 1}) tras un bloqueo por "{blocked}".')
         else:
+            if blocked == 'player' and notify_player_fix_once(order, auto_resp):
+                order.updated_at = datetime.utcnow()
+                _persist(order, auto_resp, steps)
             hint = _HINTS.get(blocked, '')
             if blocked in _DELIVERED_BLOCKS:
                 return {
@@ -792,11 +803,38 @@ def _create_error(order, auto_resp, steps, step_index, step, exc, label, now):
         _persist(order, auto_resp, steps)
         return _pending(step_index, 'Central One pidió esperar un momento (límite de uso); se reintentará sola.')
 
+    if classify_player_error(f'{exc.code} {exc.message}'):
+        return _blocked(order, auto_resp, steps, step_index, step, 'player', exc.message, label)
     if code in ('invalid_api_key', 'insufficient_scope', 'not_configured'):
         return _blocked(order, auto_resp, steps, step_index, step, 'config', exc.message, label)
     if code in ('invalid_request', 'not_found'):
         return _blocked(order, auto_resp, steps, step_index, step, 'mapping', exc.message, label)
     return _blocked(order, auto_resp, steps, step_index, step, 'rejected', exc.message, label)
+
+
+def _remote_failure_text(remote):
+    """Junta los mensajes de error del pedido/línea de Central One para poder
+    distinguir un rechazo por ID/zona del jugador de un fallo genérico."""
+    if not isinstance(remote, dict):
+        return ''
+    sources = [remote]
+    lines = remote.get('items') if isinstance(remote.get('items'), list) else []
+    if lines and isinstance(lines[0], dict):
+        sources.append(lines[0])
+    parts = []
+    for src in sources:
+        for key, value in src.items():
+            lk = str(key).lower()
+            if not any(word in lk for word in ('error', 'reason', 'message', 'detail', 'failure')):
+                continue
+            if isinstance(value, str) and value.strip():
+                parts.append(value.strip())
+            elif isinstance(value, (dict, list)) and value:
+                try:
+                    parts.append(json.dumps(value, ensure_ascii=False))
+                except Exception:
+                    pass
+    return ' '.join(parts)[:500]
 
 
 def _remote_outcome(remote):
@@ -911,8 +949,12 @@ def _poll_step(order, auto_resp, steps, step_index, step, force, label):
         }]
         step['remote_order_id'] = ''
         step['reference_code'] = ''
-        return _blocked(order, auto_resp, steps, step_index, step, 'rejected',
-                        f'el pedido {reference} terminó en "{step["remote_status"] or "fallido"}" y no se cobró', label)
+        failure_text = _remote_failure_text(remote)
+        cause = 'player' if classify_player_error(failure_text) else 'rejected'
+        detail = f'el pedido {reference} terminó en "{step["remote_status"] or "fallido"}" y no se cobró'
+        if failure_text:
+            detail += f' ({failure_text[:250]})'
+        return _blocked(order, auto_resp, steps, step_index, step, cause, detail, label)
 
     # Sigue en curso.
     step['pending_verification'] = True

@@ -22,6 +22,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from sqlalchemy.orm import joinedload
 
 from ..models import Order, OrderNotification, SiteNotification
+from .order_states import order_blocked_cause
 
 ORDER_NUMBER_RE = re.compile(r'^[0-9A-Za-z]{4,20}$')
 MAX_ORDERS = 15
@@ -107,6 +108,17 @@ def order_status_item(order):
         return item('refunded', 'info', 'Te devolvimos tu dinero 💸',
                     f'Tu orden #{number} ({what}) fue devuelta. Abre tu orden para ver el comprobante de la devolución.',
                     order.updated_at)
+    if order.status in ('pending', 'approved') and order_blocked_cause(order) == 'player':
+        label = (order.game.player_label if order.game else '') or 'ID de jugador'
+        fix = item(
+            'player', 'warning', f'Corrige tu {label}',
+            f'El juego rechazó el {label} de tu orden #{number} ({what}). Tu pago ya está confirmado: '
+            'toca aquí, escribe el dato correcto y la recarga se reintenta automáticamente.',
+            order.updated_at,
+        )
+        fix['url'] = f'/order/{number}#corregir-id'
+        fix['action_label'] = 'Corregir ID >'
+        return fix
     if order.awaiting_payment_completion:
         missing = _missing_bs(order)
         body = (f'A tu orden #{number} le faltan Bs {missing}. Toca aquí para subir el pago restante y completarla.'

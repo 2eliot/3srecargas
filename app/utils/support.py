@@ -156,9 +156,10 @@ def apply_context(chat, context):
     if chat.context_order_number:
         order = Order.query.filter_by(order_number=chat.context_order_number).first()
         if order:
+            # Solo se guarda como contexto/sugerencia para el admin. NO se copia
+            # order.user_id al chat: el número de orden viene del navegador y
+            # no prueba propiedad (antes exponía las demás órdenes del dueño).
             chat.order_id = order.id
-            if order.user_id:
-                chat.user_id = order.user_id
 
 
 def find_matching_orders(chat, limit=5):
@@ -389,6 +390,22 @@ def add_system_message(chat, body):
     nadie tiene que responderle al sistema."""
     message = SupportMessage(chat_id=chat.id, sender='system', body=body)
     db.session.add(message)
+    return message
+
+
+def add_auto_reply(chat, body, action_url=None, action_label=None):
+    """Respuesta automática del asistente (sin IA) con un botón de acción.
+    No cierra el chat ni le quita lo pendiente al equipo: el mensaje del
+    cliente sigue en la bandeja por si necesita que una persona lo revise."""
+    body = clean_body(body, allow_empty=bool(action_url))
+    message = SupportMessage(
+        chat_id=chat.id, sender='admin', is_ai=True, body=body,
+        action_url=action_url, action_label=(action_label or '')[:60] or None,
+    )
+    db.session.add(message)
+    chat.unread_client = (chat.unread_client or 0) + 1
+    chat.last_message_at = datetime.utcnow()
+    db.session.commit()
     return message
 
 

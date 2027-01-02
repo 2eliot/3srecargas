@@ -692,15 +692,39 @@
         var stop = typing('Leyendo tu comprobante…');
         var form = new FormData();
         form.append('payment_capture', file);
+        if (P.method && P.method.code) form.append('payment_method', P.method.code);
+        P.refNotice = '';
         request('/api/extract-payment-reference', { method: 'POST', body: form }).then(function (res) {
             stop();
             if (token !== B.flowNow()) return;
-            P.ocrRef = res.data && res.data.ok ? String(res.data.reference || '') : '';
+            var data = res.data || {};
+            if (data.not_receipt) {
+                var nrBubble = botSays(data.not_receipt_message || 'La foto no parece un comprobante de pago. Sube una foto del comprobante de pago.');
+                photoButton(nrBubble, 'Subir comprobante de pago', function (newFile) {
+                    Array.prototype.forEach.call(nrBubble.querySelectorAll('button'), function (b) { b.disabled = true; });
+                    showPhoto(newFile);
+                    readReceipt(P, newFile);
+                });
+                addActions(nrBubble, [{ label: 'Hablar con soporte', action: talkToSupport }]);
+                return;
+            }
+            if (data.mismatch) {
+                var msg = data.mismatch_message_fixed || data.mismatch_message || 'Ese comprobante no corresponde al método de pago seleccionado.';
+                var bubble = botSays(msg);
+                addActions(bubble, [
+                    { label: 'Elegir método correcto', primary: true, action: function () { lock(bubble, null); P.quote = null; chooseMethod(P); } },
+                    { label: 'Seguir con ' + (P.method && P.method.name ? P.method.name : 'este método'), action: function () { lock(bubble, null); P.ocrRef = ''; referenceForm(P, file); } }
+                ]);
+                return;
+            }
+            P.refNotice = data.needs_manual_reference ? String(data.no_reference_message || '') : '';
+            P.ocrRef = data.ok ? String(data.reference || '') : '';
             referenceForm(P, file);
         }).catch(function () {
             stop();
             if (token !== B.flowNow()) return;
             P.ocrRef = '';
+            P.refNotice = '';
             referenceForm(P, file);
         });
     }
@@ -712,7 +736,7 @@
         var payer = !!(P.quote && P.quote.payer_verification);
         var bubble = botSays(P.ocrRef
             ? 'Leí esta referencia en tu comprobante. Revisa que sea la correcta' + (payer ? ' y completa tus datos:' : ':')
-            : 'No pude leer la referencia en la foto. Escríbela tú (la ves en tu comprobante)' + (payer ? ' y completa tus datos:' : ':'));
+            : (P.refNotice || 'No pude leer la referencia en la foto. Escríbela tú (la ves en tu comprobante)' + (payer ? ' y completa tus datos:' : ':')));
         var form = el('form', 'sc-form');
 
         function field(label, attrs) {
@@ -753,7 +777,9 @@
             evt.preventDefault();
             var values = { reference: ref.value.trim() };
             var problem = '';
-            if (!values.reference) problem = 'Escribe la referencia del pago.';
+            var noRefProblem = P.refNotice || 'Escribe la referencia del pago (mínimo 5 cifras). Sin la referencia no se puede verificar la orden.';
+            if (!values.reference) problem = noRefProblem;
+            else if (!payer && values.reference.length < 5) problem = noRefProblem;
             else if (payer) {
                 var digits = phone.value.replace(/\D/g, '');
                 var dniDigits = dni.value.replace(/\D/g, '');
@@ -819,6 +845,24 @@
                     return;
                 }
                 var message = data.message || 'No pude registrar tu orden. Intenta de nuevo.';
+                if (code === 'not_receipt') {
+                    var nrRejectBubble = botSays(message);
+                    photoButton(nrRejectBubble, 'Subir comprobante de pago', function (newFile) {
+                        Array.prototype.forEach.call(nrRejectBubble.querySelectorAll('button'), function (b) { b.disabled = true; });
+                        showPhoto(newFile);
+                        readReceipt(P, newFile);
+                    });
+                    addActions(nrRejectBubble, [{ label: 'Hablar con soporte', action: talkToSupport }]);
+                    return;
+                }
+                if (code === 'method_switched' || code === 'method_mismatch') {
+                    var methodBubble = botSays(message);
+                    addActions(methodBubble, [
+                        { label: 'Elegir método correcto', primary: true, action: function () { lock(methodBubble, null); P.quote = null; chooseMethod(P); } },
+                        { label: 'Hablar con soporte', action: talkToSupport }
+                    ]);
+                    return;
+                }
                 var bubble = botSays(message);
                 var actions = [];
                 if (code === 'reference_in_use') {

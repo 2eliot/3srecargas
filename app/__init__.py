@@ -674,6 +674,7 @@ def create_app(config_class=Config):
         _ensure_ai_reference_columns()
         _ensure_order_payment_completion_columns()
         _ensure_order_payment_verification_raw_response_column()
+        _ensure_order_capture_payment_meta_column()
         _ensure_order_idempotency_column()
         _ensure_order_pause_column()
         _ensure_order_reject_reason_column()
@@ -1370,6 +1371,27 @@ def _ensure_ai_reference_columns():
         existing = {r[1] for r in rows}
         if 'ai_extracted_reference' not in existing:
             db.session.execute(text('ALTER TABLE orders ADD COLUMN ai_extracted_reference VARCHAR(255)'))
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+
+
+def _ensure_order_capture_payment_meta_column():
+    """Datos del comprobante para emparejar pagos de Mercantil en Bancamiga
+    cuando el banco cambia la referencia (ver utils/referencias_pagos.py)."""
+    try:
+        if _ensure_postgres_columns('orders', [
+            'capture_payment_meta TEXT',
+        ]):
+            return
+
+        if db.engine.dialect.name != 'sqlite':
+            return
+
+        rows = db.session.execute(text('PRAGMA table_info(orders)')).fetchall()
+        existing = {r[1] for r in rows}
+        if 'capture_payment_meta' not in existing:
+            db.session.execute(text('ALTER TABLE orders ADD COLUMN capture_payment_meta TEXT'))
         db.session.commit()
     except Exception:
         db.session.rollback()

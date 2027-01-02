@@ -120,7 +120,7 @@
         // Botón del asistente. Solo dos clases, nunca un link a otro sitio: el link de
         // una orden de la tienda, o "crear mi orden con este comprobante" (#comprar:<id
         // del mensaje con la foto>), que abre la compra dentro del chat (support-buy.js).
-        if (message.action_url && /^\/order\/\d+$/.test(message.action_url)) {
+        if (message.action_url && /^\/order\/\d+(#corregir-id)?$/.test(message.action_url)) {
             var action = document.createElement('a');
             action.className = 'sc-action-btn';
             action.href = message.action_url;

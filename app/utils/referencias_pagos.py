@@ -19,6 +19,8 @@ que es lo que exige Referencias para esas referencias cortas.
 El resultado tiene la misma forma que el de Pabilo (`verify_order_payment`), así que aprobar, notas, reintentos, puntos y recarga
 funcionan exactamente igual que con cualquier otro pago verificado.
 """
+import json
+import os
 import re
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -275,10 +277,13 @@ def _claim_if_covers(order, digits, amount, bank, order_day):
             pago_usado = used[0]
             uso = pago_usado.get('uso') if isinstance(pago_usado.get('uso'), dict) else None
             where = describe_use(uso)
-            message = (f'El pago {info["de"]} de Bs {pago_usado.get("monto")} ya se usó en '
-                       f'{where or "otra orden"}. No se puede usar en esta orden.')
-            return _result(message, bank, ok=False, used_by=where,
-                           response={'codigo': 'usado', 'pago': pago_usado})
+            admin_detail = (f'El pago {info["de"]} de Bs {pago_usado.get("monto")} ya se usó en '
+                            f'{where or "otra orden"}. No se puede usar en esta orden.')
+            return _result(
+                'Esa referencia ya fue usada en otra orden o sistema. No se puede usar en esta orden; un operador la revisará.',
+                bank, ok=False, used_by=where, admin_detail=admin_detail,
+                response={'codigo': 'usado', 'pago': pago_usado},
+            )
         return None
     try:
         paid = Decimal(str(pago.get('monto'))).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
@@ -314,6 +319,473 @@ def _claim_if_covers(order, digits, amount, bank, order_day):
                    resolved_reference_source='manual', note=detail, response={'codigo': 'asignado', 'pago': pago})
 
 
+# ── Comprobante de Mercantil en Bancamiga (referencia cambiada por el banco) ──
+# Cuando el cliente paga a Bancamiga desde Mercantil, el comprobante de
+# Mercantil trae una referencia que al llegar a Bancamiga/Referencias queda con
+# otro número. Si la IA detecta que el comprobante es de Mercantil, se guarda
+# en la orden la fecha, hora y monto exactos y se busca un único pago
+# disponible que coincida. Solo aplica al método Bancamiga (Referencias).
+MERCANTIL_STRICT_BEFORE_MINUTES = 1
+MERCANTIL_STRICT_AFTER_MINUTES = 1
+MERCANTIL_WIDE_BEFORE_MINUTES = 2
+MERCANTIL_WIDE_AFTER_MINUTES = 5
+MERCANTIL_WIDEN_AFTER_SECONDS = 15 * 60
+# El comprobante debe ser de un pago cercano a la creación de la orden (en hora
+# de Venezuela): así no se puede inventar una fecha/hora lejana para "cazar"
+# el pago de otro cliente con el mismo monto.
+MERCANTIL_MAX_CAPTURE_AGE_MINUTES = 30
+MERCANTIL_MAX_FUTURE_MINUTES = 5
+# Tope de consultas a la lista de Referencias por orden (con espera creciente)
+# y tope global para no saturar la API ni el lock de verificación.
+MERCANTIL_FAST_LOOKUPS = 8
+MERCANTIL_FAST_INTERVAL_SECONDS = 15
+MERCANTIL_SLOW_INTERVAL_SECONDS = 120
+MERCANTIL_MAX_LOOKUPS = 55
+
+
+def _plain_bank_text(value):
+    text = str(value or '').strip().lower()
+    return (text.replace('á', 'a').replace('é', 'e').replace('í', 'i')
+            .replace('ó', 'o').replace('ú', 'u'))
+
+
+def is_mercantil_bank(value):
+    return 'mercantil' in _plain_bank_text(value)
+
+
+def _parse_capture_meta(order):
+    raw = getattr(order, 'capture_payment_meta', None)
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_capture_meta(order, meta):
+    if isinstance(meta, dict):
+        try:
+            order.capture_payment_meta = json.dumps(meta, ensure_ascii=False, sort_keys=True)[:4000]
+        except Exception:
+            pass
+
+
+def build_capture_meta(extraction, reference=''):
+    """Arma el JSON interno del comprobante a partir de lo que devolvió la IA."""
+    if not isinstance(extraction, dict) or not extraction.get('ok'):
+        return None
+    amount = None
+    raw_amount = extraction.get('amount')
+    if raw_amount is not None:
+        try:
+            value = Decimal(str(raw_amount)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+            if value > 0:
+                amount = value
+        except (InvalidOperation, TypeError, ValueError):
+            amount = None
+    kind = str(extraction.get('kind') or '').strip().lower()[:20]
+    currency = str(extraction.get('currency') or '').strip().lower()[:10]
+    if currency not in ('bs', 'usd'):
+        currency = ''
+    payee_verified = False
+    try:
+        from . import receipt_check
+        instructions = ''
+        try:
+            from ..models import Setting
+            row = Setting.query.filter_by(key='support_ai_instructions').first()
+            instructions = (row.value or '').strip() if row else ''
+        except Exception:
+            instructions = ''
+        comparison = receipt_check.compare_with_our_data({
+            'kind': kind,
+            'currency': currency,
+            'payee_phone': extraction.get('payee_phone') or '',
+            'payee_id': extraction.get('payee_id') or '',
+            'payee_bank': extraction.get('payee_bank') or '',
+            'payee_account': extraction.get('payee_account') or '',
+        }, instructions)
+        payee_verified = comparison.get('verdict') == 'ours'
+    except Exception:
+        payee_verified = False
+    return {
+        'issuer_bank': str(extraction.get('issuer_bank') or '').strip()[:60],
+        'date': str(extraction.get('date') or '').strip()[:10],
+        'time': str(extraction.get('time') or '').strip()[:5],
+        'amount': f'{amount:.2f}' if amount is not None else '',
+        'currency': currency,
+        'kind': kind,
+        'reference': str(extraction.get('reference') or reference or '').strip()[:100],
+        'payee_verified': bool(payee_verified),
+        'checked_at': datetime.utcnow().isoformat(timespec='seconds'),
+    }
+
+
+def capture_meta_json(extraction, reference=''):
+    meta = build_capture_meta(extraction, reference)
+    if meta is None:
+        return None
+    try:
+        return json.dumps(meta, ensure_ascii=False, sort_keys=True)[:4000]
+    except Exception:
+        return None
+
+
+def mercantil_capture_note(meta_json):
+    """Nota interna corta cuando el capture es de Mercantil (para el admin)."""
+    if not meta_json:
+        return ''
+    try:
+        meta = json.loads(meta_json) if isinstance(meta_json, str) else meta_json
+    except Exception:
+        return ''
+    if not isinstance(meta, dict) or not is_mercantil_bank(meta.get('issuer_bank')):
+        return ''
+    pieces = []
+    if meta.get('date'):
+        pieces.append(str(meta['date']))
+    if meta.get('time'):
+        pieces.append(str(meta['time']))
+    when = ' '.join(pieces).strip() or 'sin fecha/hora'
+    amount = meta.get('amount') or ''
+    detail = f'fecha/hora {when}' + (f', monto Bs {amount}' if amount else '')
+    if meta.get('payee_verified'):
+        tail = 'Se buscará automáticamente el pago si la referencia no coincide.'
+    else:
+        tail = 'No se comprobó que el pago sea a los datos de la tienda; no se emparejará automáticamente.'
+    return f'[Referencias (Bancamiga)] Comprobante de Mercantil detectado ({detail}). {tail}'
+
+
+def _ensure_order_capture_meta(order):
+    """Devuelve los datos del capture. Si la orden es anterior a esta función
+    (no tiene meta guardada) relee su capture UNA sola vez y lo guarda."""
+    meta = _parse_capture_meta(order)
+    if meta:
+        return meta
+    capture_path = str(getattr(order, 'payment_capture', '') or '').strip()
+    checked = {'checked_at': datetime.utcnow().isoformat(timespec='seconds')}
+    if not capture_path:
+        return {}
+    try:
+        from .reference_extraction import extract_reference_from_image_path
+        upload_folder = current_app.config.get('UPLOAD_FOLDER', '')
+        absolute_path = os.path.join(upload_folder, capture_path) if upload_folder else ''
+        if not absolute_path or not os.path.exists(absolute_path):
+            checked['extract_error'] = 'capture_missing'
+            _save_capture_meta(order, checked)
+            return checked
+        extraction = extract_reference_from_image_path(absolute_path)
+        built = build_capture_meta(
+            extraction,
+            reference=getattr(order, 'ai_extracted_reference', '') or getattr(order, 'payment_reference', '') or '',
+        )
+        if built is None:
+            checked['extract_error'] = 'ai_failed'
+            _save_capture_meta(order, checked)
+            return checked
+        _save_capture_meta(order, built)
+        try:
+            note = mercantil_capture_note(order.capture_payment_meta)
+            if note and note not in (order.notes or ''):
+                order.notes = ((order.notes or '') + '\n' + note).strip() if order.notes else note
+        except Exception:
+            pass
+        return built
+    except Exception:
+        checked['extract_error'] = 'exception'
+        _save_capture_meta(order, checked)
+        return checked
+
+
+def _meta_amount(meta):
+    try:
+        value = Decimal(str(meta.get('amount') or '')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        return value if value > 0 else None
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+
+
+def _parse_date_text(value):
+    text = str(value or '').strip()
+    if not text:
+        return None
+    if 'T' in text:
+        text = text.split('T')[0]
+    for fmt in ('%Y-%m-%d', '%d/%m/%Y', '%d-%m-%Y', '%Y/%m/%d'):
+        try:
+            return datetime.strptime(text[:10], fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _parse_time_text(value):
+    text = str(value or '').strip().lower()
+    if not text:
+        return None
+    clean = text.replace('.', '').replace(' ', '')
+    match = re.match(r'^(\d{1,2}):(\d{2})(?::\d{2})?(am|pm)?$', clean)
+    if not match:
+        return None
+    hour = int(match.group(1))
+    minute = int(match.group(2))
+    ampm = match.group(3)
+    if ampm:
+        if hour == 12:
+            hour = 0
+        if ampm == 'pm':
+            hour += 12
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+    return hour, minute
+
+
+def _parse_payment_datetime(pago):
+    fecha = str(pago.get('fecha') or '').strip()
+    hora = str(pago.get('hora') or '').strip()
+    if ('T' in fecha or ' ' in fecha) and not hora:
+        parts = fecha.replace('T', ' ').split()
+        fecha = parts[0] if parts else ''
+        hora = parts[1] if len(parts) > 1 else ''
+    day = _parse_date_text(fecha)
+    hm = _parse_time_text(hora)
+    if day is None or hm is None:
+        return None
+    return datetime(day.year, day.month, day.day, hm[0], hm[1])
+
+
+def _capture_datetime(meta):
+    day = _parse_date_text(meta.get('date'))
+    hm = _parse_time_text(meta.get('time'))
+    if day is None or hm is None:
+        return None
+    return datetime(day.year, day.month, day.day, hm[0], hm[1])
+
+
+def _payment_mine_for_order(pago, order):
+    uso = pago.get('uso') if isinstance(pago.get('uso'), dict) else {}
+    used_order = str(uso.get('orden_id') or '').strip()
+    if not used_order:
+        return False
+    return REMAINDER_SUFFIX_RE.sub('', used_order) == str(order.order_number)
+
+
+def _mercantil_search_payments(order, bank, center, before_min, after_min, amount):
+    """Busca en la lista de Referencias los pagos del rango de fecha/hora con
+    el monto exacto. Devuelve (disponibles, no_disponibles, error)."""
+    start = center - timedelta(minutes=before_min)
+    end = center + timedelta(minutes=after_min)
+    dates = []
+    day = start.date()
+    while day <= end.date():
+        dates.append(day.isoformat())
+        day += timedelta(days=1)
+    rows_by_id = {}
+    for date_str in dates:
+        rows, error = list_payments(fecha=date_str, por_pagina=100, bank=bank)
+        if error:
+            return [], [], error
+        for pago in rows:
+            pid = pago.get('id')
+            if pid is not None and pid not in rows_by_id:
+                rows_by_id[pid] = pago
+        # Si el día tiene muchos movimientos (la API puede topar la página), se
+        # apoya también en la búsqueda por monto del mismo día.
+        if len(rows) >= 45:
+            q_values = [f'{amount:.2f}']
+            if amount == amount.to_integral_value():
+                q_values.append(str(int(amount)))
+            for q_value in q_values:
+                extra, extra_error = list_payments(q=q_value, fecha=date_str, por_pagina=100, bank=bank)
+                if extra_error:
+                    continue
+                for pago in extra:
+                    pid = pago.get('id')
+                    if pid is not None and pid not in rows_by_id:
+                        rows_by_id[pid] = pago
+    available = []
+    unavailable = []
+    for pago in rows_by_id.values():
+        if not _same_amount(pago.get('monto'), amount):
+            continue
+        pay_dt = _parse_payment_datetime(pago)
+        if pay_dt is None:
+            continue
+        diff_minutes = int((pay_dt.replace(second=0, microsecond=0) - center).total_seconds() // 60)
+        if diff_minutes < -before_min or diff_minutes > after_min:
+            continue
+        estado = str(pago.get('estado') or '').strip().lower()
+        if estado == 'disponible' or _payment_mine_for_order(pago, order):
+            available.append(pago)
+        else:
+            unavailable.append(pago)
+    return available, unavailable, ''
+
+
+def _try_mercantil_match(order, bank, info):
+    """Empareja la orden con un pago de Bancamiga usando fecha, hora y monto
+    del comprobante de Mercantil. Devuelve el resultado de verificación si hay
+    algo que reportar, o None para seguir con el flujo normal."""
+    meta = _parse_capture_meta(order)
+    if not meta:
+        meta = _ensure_order_capture_meta(order)
+    if not isinstance(meta, dict) or meta.get('extract_error'):
+        return None
+    if not is_mercantil_bank(meta.get('issuer_bank')):
+        return None
+    # El emparejamiento automático solo se permite si el comprobante también
+    # demuestra que el pago fue hecho a NUESTROS datos (teléfono/cédula/banco
+    # de Bancamiga). Si no se pudo comprobar, no se adivina.
+    if not meta.get('payee_verified'):
+        return None
+    currency = str(meta.get('currency') or '').strip().lower()
+    if currency and currency != 'bs':
+        return None
+    center = _capture_datetime(meta)
+    amount = _meta_amount(meta)
+    if center is None or amount is None:
+        return None
+
+    from .timezone import now_ve_naive, to_ve
+    created_ve = to_ve(order.created_at) if order.created_at else None
+    created_local = created_ve.replace(tzinfo=None) if created_ve else now_ve_naive()
+    if (center > created_local + timedelta(minutes=MERCANTIL_MAX_FUTURE_MINUTES)
+            or center < created_local - timedelta(minutes=MERCANTIL_MAX_CAPTURE_AGE_MINUTES)):
+        return None
+
+    now = datetime.utcnow()
+    created = order.created_at or now
+    elapsed = max((now - created).total_seconds(), 0)
+    if elapsed >= MERCANTIL_WIDEN_AFTER_SECONDS:
+        before_min, after_min, phase = (MERCANTIL_WIDE_BEFORE_MINUTES, MERCANTIL_WIDE_AFTER_MINUTES, 'ampliado')
+    else:
+        before_min, after_min, phase = (MERCANTIL_STRICT_BEFORE_MINUTES, MERCANTIL_STRICT_AFTER_MINUTES, 'inicial')
+
+    lookups = int(meta.get('lookups') or 0)
+    if lookups >= MERCANTIL_MAX_LOOKUPS:
+        return None
+    interval = MERCANTIL_FAST_INTERVAL_SECONDS if lookups < MERCANTIL_FAST_LOOKUPS else MERCANTIL_SLOW_INTERVAL_SECONDS
+    try:
+        last_lookup = datetime.fromisoformat(str(meta.get('last_lookup_at') or ''))
+    except ValueError:
+        last_lookup = None
+    if (last_lookup is not None and meta.get('last_phase') == phase
+            and (now - last_lookup).total_seconds() < interval):
+        return None
+    meta['last_lookup_at'] = now.isoformat(timespec='seconds')
+    meta['last_phase'] = phase
+    from .locks import check_rate_limit
+    if (not check_rate_limit('mercantil_lookup_all', 30, 60)
+            or not check_rate_limit('mercantil_lookup_all_h', 300, 3600)):
+        _save_capture_meta(order, meta)
+        return None
+    meta['lookups'] = lookups + 1
+    _save_capture_meta(order, meta)
+
+    available, unavailable, error = _mercantil_search_payments(
+        order, bank, center, before_min, after_min, amount
+    )
+    if error:
+        meta['last_error'] = str(error)[:200]
+        _save_capture_meta(order, meta)
+        return None
+
+    mine = [p for p in available if _payment_mine_for_order(p, order)]
+    if len(available) > 1 and not mine:
+        return _result(
+            f'Se encontraron {len(available)} pagos disponibles de Bancamiga con el monto Bs {amount:.2f} '
+            'en el rango de fecha/hora del comprobante de Mercantil. No se asigna ninguno automáticamente '
+            'para no confundir el pago de otra orden; la orden queda pendiente.',
+            bank, ok=True, verified=False,
+            response={'codigo': 'mercantil_ambiguo', 'candidatos': [p.get('id') for p in available[:5]]},
+        )
+    if not available:
+        if unavailable:
+            pago = unavailable[0]
+            where = describe_use(pago.get('uso') if isinstance(pago.get('uso'), dict) else None)
+            estado = str(pago.get('estado') or '').strip().lower() or 'no disponible'
+            motivo = f' ya se usó en {where}' if estado == 'usado' and where else f' está en estado "{estado}"'
+            admin_detail = (
+                f'Se encontró un pago de Bancamiga que coincide con el comprobante de Mercantil '
+                f'(Bs {pago.get("monto")}, {pago.get("fecha") or ""} {pago.get("hora") or ""}), pero{motivo}. '
+                'No se puede usar en esta orden; queda pendiente.'
+            )
+            return _result(
+                'El pago que coincide con el comprobante no está disponible (puede estar usado o en revisión). '
+                'La orden queda pendiente.',
+                bank, ok=True, verified=False, admin_detail=admin_detail,
+                response={'codigo': 'mercantil_no_disponible', 'pago': pago},
+            )
+        return None
+
+    pago = mine[0] if mine else available[0]
+    from .payment_verification import PABILO_MIN_ACCEPTANCE_RATIO, _covers_order, find_order_using_payment_id
+    try:
+        paid = Decimal(str(pago.get('monto'))).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    verification_id = f'{bank}:{pago["id"]}'
+    other = find_order_using_payment_id(verification_id, order.id)
+    if other is not None:
+        return _result(
+            'Ese pago ya cuenta en otra orden y no se puede usar en esta. La orden queda pendiente.',
+            bank, ok=True, verified=False,
+            admin_detail=f'Ese pago de Mercantil ya cuenta en la orden #{other.order_number}: no se puede usar en esta.',
+            response={'codigo': 'mercantil_usado', 'pago': pago},
+        )
+    is_mine = bool(mine)
+    if not is_mine:
+        _data, assign_error = _referencias_call(
+            'POST', ASSIGN_PATH, bank,
+            body={'pago_id': int(pago['id']), 'orden_id': str(order.order_number)},
+            forbidden=_permission_message('Gestionar pagos', bank),
+        )
+        if assign_error:
+            return _result(
+                f'El pago de Mercantil que coincide con el comprobante (Bs {paid}) se encontró, '
+                f'pero no se pudo tomar en Referencias: {assign_error}. La orden queda pendiente.',
+                bank, ok=True, verified=False, response={'codigo': 'mercantil_sin_asignar', 'pago': pago},
+            )
+    reference_out = str(pago.get('referencia') or '').strip() or str(order.payment_reference or '')
+    when = f'{pago.get("fecha") or ""} {pago.get("hora") or ""}'.strip()
+    note = (
+        f'[Referencias (Bancamiga)] Pago #{pago["id"]} de Bs {paid}'
+        + (f' ({when})' if when else '')
+        + ' emparejado automáticamente con el comprobante de Mercantil por fecha, hora y monto; '
+        + f'referencia en Bancamiga: {reference_out}.'
+    )
+    if note not in (order.notes or ''):
+        order.notes = ((order.notes or '') + '\n' + note).strip() if order.notes else note
+
+    order_amount = expected_bs(order) or amount
+    covered, missing = _covers_order(order, paid)
+    if not covered:
+        missing = (missing if missing is not None else (order_amount - paid)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        detail = (f'El pago de Mercantil existe por Bs {paid} y la orden pide Bs {order_amount} '
+                  f'(faltan Bs {missing}). La orden queda esperando el pago restante.')
+        return _result(
+            detail, bank, ok=True, verified=False, underpaid=True,
+            verification_id=verification_id, is_new=not is_mine,
+            expected_amount=str(order_amount), minimum_amount=str(order_amount), reported_amount=str(paid),
+            missing_amount=str(missing), resolved_reference=reference_out,
+            resolved_reference_source='mercantil', note=detail,
+            response={'codigo': 'mercantil_asignado', 'pago': pago},
+        )
+    extra = paid - order_amount
+    tolerance_pct = int((Decimal('1') - PABILO_MIN_ACCEPTANCE_RATIO) * 100)
+    detail = (f'Pagó Bs {paid} y la orden era de Bs {order_amount} (Bs {extra} de más).' if extra >= 0 else
+              f'Pagó Bs {paid} y la orden era de Bs {order_amount} (Bs {-extra} menos, dentro de la tolerancia de {tolerance_pct} %).')
+    return _result(
+        f'Pago verificado correctamente en {info["label"]} (Referencias). Pago de Mercantil emparejado por fecha, hora y monto. {detail}',
+        bank, verified=True, verification_id=verification_id, is_new=not is_mine,
+        expected_amount=str(order_amount), minimum_amount=str(order_amount), reported_amount=str(paid),
+        resolved_reference=reference_out, resolved_reference_source='mercantil', note=detail,
+        response={'codigo': 'mercantil_asignado', 'pago': pago},
+    )
+
+
 def verify_order_by_referencias(order):
     """Pregunta a Referencias por el pago de esta orden. Devuelve el mismo tipo de resultado que `verify_order_payment` (Pabilo)."""
     from .payment_verification import _covers_order, find_order_using_payment_id, get_order_reference_candidates
@@ -325,6 +797,10 @@ def verify_order_by_referencias(order):
     if not base_url or not api_key:
         return _result(f'Falta la clave de Referencias {info["de"]} en el servidor ({info["config_key"]}): no se puede verificar '
                        f'el pago solo. Un operador lo revisa a mano.', bank, ok=False, requestable=False)
+
+    # Órdenes anteriores a esta función: se relee el capture UNA sola vez para
+    # ver si es de Mercantil; las nuevas ya lo traen guardado desde el checkout.
+    _ensure_order_capture_meta(order)
 
     # Los ceros de la izquierda CUENTAN: "000001694" es una referencia de 7
     # caracteres, aunque sus cifras útiles sean 4. El mínimo de 5 es sobre lo
@@ -339,6 +815,9 @@ def verify_order_by_referencias(order):
         ):
             candidates.append({**candidate, 'digits': digits})
     if not candidates:
+        alt = _try_mercantil_match(order, bank, info)
+        if alt is not None:
+            return alt
         return _result(f'La referencia {info["de"]} es muy corta o no se leyó (mínimo {REFERENCE_MIN_DIGITS} números): no se '
                        'consulta. Un operador la revisa a mano.', bank, ok=False, requestable=False)
 
@@ -459,10 +938,16 @@ def verify_order_by_referencias(order):
             if used_result is None:
                 uso = _use_from_response(data, pago) or _lookup_use(candidate['digits'], amount, bank)
                 where = describe_use(uso)
-                message = (f'ATENCIÓN, PAGO YA USADO: esa referencia {info["de"]} ya se usó en {where}. ' if where else
-                           f'ATENCIÓN, PAGO YA USADO: esa referencia {info["de"]} ya la usó otra orden. ')
-                used_result = _result(message + 'No se aprueba sola: un operador debe revisarlo con el cliente.', bank, ok=False,
-                                      used_by=where, response={**safe, 'uso': uso})
+                admin_detail = (f'ATENCIÓN, PAGO YA USADO: esa referencia {info["de"]} ya se usó en {where}. '
+                                if where else
+                                f'ATENCIÓN, PAGO YA USADO: esa referencia {info["de"]} ya la usó otra orden. ')
+                used_result = _result(
+                    'Esa referencia ya fue usada en otra orden o sistema. No se aprueba sola: '
+                    'un operador debe revisarlo con el cliente.',
+                    bank, ok=False, used_by=where,
+                    admin_detail=admin_detail + 'No se aprueba sola: un operador debe revisarlo con el cliente.',
+                    response={**safe, 'uso': uso},
+                )
             continue   # se prueba la otra referencia (la del comprobante), si hay
 
         if code in ('monto_no_coincide', 'falta_fecha', 'ref_corta'):
@@ -503,8 +988,14 @@ def verify_order_by_referencias(order):
                 f"Referencias no aprobó el pago: {safe['mensaje'] or 'sin detalle'} (HTTP {resp.status_code}). Un operador lo revisa a mano.")
             manual_result = _result(message, bank, ok=False, response=safe)
 
-    return (used_result or manual_result or last_soft
-            or _result(f'No se pudo consultar una referencia {info["de"]} válida para esta orden.', bank, ok=False))
+    alt = _try_mercantil_match(order, bank, info)
+    if alt is not None and (alt.get('verified') or alt.get('underpaid')):
+        return alt
+    fallback = (used_result or manual_result or last_soft
+                or _result(f'No se pudo consultar una referencia {info["de"]} válida para esta orden.', bank, ok=False))
+    if alt is not None and not (used_result or manual_result):
+        return alt
+    return fallback
 
 
 def verify_remainder_by_referencias(order, reference):
@@ -557,22 +1048,27 @@ def verify_remainder_by_referencias(order, reference):
             candidates.append(pago)
 
     other_problem = None
+    blocked_ids = set()
     for pago in candidates:
         verification_id = f'{bank}:{pago["id"]}'
         problem = _remainder_payment_id_problem(order, verification_id, {'codigo': 'listado', 'pago': pago})
         if problem:
             if problem.get('same_payment'):
                 return problem
+            blocked_ids.add(verification_id)
             other_problem = other_problem or problem
 
     # Un intento anterior ya lo asignó a esta orden pero la tienda no llegó a
     # guardarlo (se cortó la respuesta): se reconoce y se da por verificado.
     mine = [
         p for p in candidates
-        if REMAINDER_SUFFIX_RE.search(str((p.get('uso') or {}).get('orden_id') or ''))
+        if f'{bank}:{p["id"]}' not in blocked_ids
+        and REMAINDER_SUFFIX_RE.search(str((p.get('uso') or {}).get('orden_id') or ''))
         and REMAINDER_SUFFIX_RE.sub('', str((p.get('uso') or {}).get('orden_id') or '')) == str(order.order_number)
     ]
-    available = [p for p in candidates if str(p.get('estado') or '').lower() == 'disponible']
+    available = [p for p in candidates
+                 if str(p.get('estado') or '').lower() == 'disponible'
+                 and f'{bank}:{p["id"]}' not in blocked_ids]
     if mine:
         pago = mine[0]
     elif len(available) == 1:
@@ -800,7 +1296,8 @@ def assign_payment_to_order(order, pago_id, admin_name=''):
     from ..models import db
     from .payment_verification import (
         _covers_order, _get_expected_order_amount, _split_list, apply_auto_discount_to_underpaid_order,
-        apply_underpaid_verification, find_order_using_payment_id, record_remainder_reference, stamp_verified_payment,
+        apply_underpaid_verification, find_order_using_payment_id, order_payment_ids, record_remainder_reference,
+        stamp_verified_payment,
     )
 
     bank = order_bank(order) or DEFAULT_BANK
@@ -824,6 +1321,8 @@ def assign_payment_to_order(order, pago_id, admin_name=''):
         return {'ok': False, 'message': reasons.get(estado, f'Ese pago no está disponible (estado: {estado or "desconocido"}).')}
 
     verification_id = f'{bank}:{view["id"]}'
+    if verification_id in order_payment_ids(order):
+        return {'ok': False, 'message': 'Ese pago ya cuenta en esta orden: no se puede sumar dos veces.'}
     other = find_order_using_payment_id(verification_id, order.id)
     if other is not None:
         return {'ok': False, 'message': f'Ese pago ya cuenta en la orden #{other.order_number}.'}

@@ -18,6 +18,7 @@ from flask import current_app
 from werkzeug.exceptions import NotFound
 
 from ..models import Category, Game, Order, PaymentMethod, Setting, db
+from .order_states import order_needs_player_fix
 from .support_ai import describe_order, _missing_amount_bs
 from .zone_rules import zone_digits
 
@@ -269,8 +270,9 @@ _STATUS_TEXT = {
     'referencia_no_encontrada': ('Pago no encontrado', 'warn', True,
                                  'Todavía no vemos tu pago en el banco. Revisa que la referencia y el monto sean '
                                  'correctos; si ya pagaste, escríbenos con tu comprobante.'),
-    'id_invalido': ('ID inválido', 'bad', True,
-                    'El pago está confirmado pero el juego rechazó el ID de jugador. Escríbenos para corregirlo.'),
+    'id_invalido': ('ID por corregir', 'warn', False,
+                    'El juego rechazó el ID de jugador. Tu pago ya está confirmado: entra a tu orden, '
+                    'escribe el ID correcto y la recarga se reintenta automáticamente.'),
     'recarga_detenida': ('En revisión', 'bad', True,
                          'Tu pago está confirmado pero la recarga necesita revisión del equipo. Escríbenos y te ayudamos.'),
     'rechazada': ('Rechazada', 'bad', True,
@@ -335,6 +337,11 @@ def order_card(order):
         missing = _missing_amount_bs(order)
         if missing:
             text = f'El pago llegó incompleto: faltan Bs {missing}. Entra a tu orden para pagar el resto; la recarga se hace sola al confirmarse.'
+    url = f'/order/{order.order_number}'
+    action_label = 'Ver mi orden >'
+    if info['situacion'] == 'id_invalido':
+        url += '#corregir-id'
+        action_label = 'Corregir mi ID >'
     return {
         'number': order.order_number,
         'game': info['juego'],
@@ -344,5 +351,34 @@ def order_card(order):
         'tone': tone,
         'text': text,
         'needs_support': human,
-        'url': f'/order/{order.order_number}',
+        'url': url,
+        'action_label': action_label,
+    }
+
+
+def player_fix_reply_for_message(chat, body=''):
+    """Si el chat está ligado a una orden (o el cliente escribe su número de
+    orden de 12 dígitos) que necesita corregir el ID, devuelve el aviso con
+    el enlace a la orden. No revela datos de pagos ni notas internas."""
+    order = None
+    if chat is not None and getattr(chat, 'order_id', None):
+        order = db.session.get(Order, chat.order_id)
+    if order is None or not order_needs_player_fix(order):
+        order = None
+    if order is None:
+        for match in re.finditer(r'(?<!\d)(\d{12})(?!\d)', str(body or '')):
+            candidate = Order.query.filter_by(order_number=match.group(1)).first()
+            if candidate is not None and order_needs_player_fix(candidate):
+                order = candidate
+                break
+    if order is None:
+        return None
+    return {
+        'order': order,
+        'body': (
+            f'El juego rechazó el ID de tu orden #{order.order_number}. '
+            'Tu pago ya está confirmado: entra a tu orden, escribe el ID correcto y la recarga se reintenta automáticamente.'
+        ),
+        'action_url': f'/order/{order.order_number}#corregir-id',
+        'action_label': 'Corregir mi ID >',
     }

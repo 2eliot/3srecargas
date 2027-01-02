@@ -875,6 +875,171 @@
         font-size: 17px;
     }
 }
+
+/* Corrección de ID: tarjeta dorada con pulso y brillo para que el cliente la vea */
+#fixPlayerIdCard {
+    position: relative;
+    overflow: hidden;
+    border: 1.5px solid rgba(245, 158, 11, .72);
+    background:
+        radial-gradient(circle at 50% 0%, rgba(255, 213, 100, .20), transparent 58%),
+        linear-gradient(160deg, rgba(66, 34, 3, .88), rgba(10, 7, 3, .96) 60%, rgba(18, 11, 2, .96));
+    box-shadow:
+        0 0 0 1px rgba(255, 213, 100, .18),
+        0 0 22px rgba(245, 158, 11, .32),
+        inset 0 0 22px rgba(245, 158, 11, .10);
+    animation: nx-player-fix-card-glow 2.6s ease-in-out infinite;
+}
+#fixPlayerIdCard::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: -70%;
+    width: 48%;
+    height: 100%;
+    background: linear-gradient(100deg, transparent, rgba(255, 232, 160, .17), transparent);
+    transform: skewX(-18deg);
+    pointer-events: none;
+    z-index: 0;
+    animation: nx-player-fix-sheen 3.8s ease-in-out infinite;
+}
+#fixPlayerIdCard > * { position: relative; z-index: 1; }
+@keyframes nx-player-fix-card-glow {
+    0%, 100% {
+        border-color: rgba(245, 158, 11, .62);
+        box-shadow: 0 0 0 1px rgba(255, 213, 100, .15), 0 0 16px rgba(245, 158, 11, .26), inset 0 0 16px rgba(245, 158, 11, .08);
+    }
+    50% {
+        border-color: rgba(255, 213, 100, .98);
+        box-shadow: 0 0 0 1px rgba(255, 232, 160, .32), 0 0 30px rgba(245, 158, 11, .62), inset 0 0 26px rgba(245, 158, 11, .18);
+    }
+}
+@keyframes nx-player-fix-sheen {
+    0%, 62% { left: -70%; }
+    100% { left: 135%; }
+}
+#fixPlayerIdCard h3 {
+    color: #ffe9a3;
+    text-shadow: 0 0 10px rgba(245, 158, 11, .6), 0 1px 2px rgba(0, 0, 0, .8);
+}
+#fixPlayerIdCard input {
+    background: rgba(0, 0, 0, .42) !important;
+    border-color: rgba(245, 158, 11, .34) !important;
+    transition: border-color .18s ease, box-shadow .18s ease;
+}
+#fixPlayerIdCard input:focus {
+    outline: none;
+    border-color: rgba(255, 213, 100, .95) !important;
+    box-shadow: 0 0 0 3px rgba(245, 158, 11, .18), 0 0 16px rgba(245, 158, 11, .36);
+}
+#fixPlayerSubmitBtn {
+    position: relative;
+    overflow: hidden;
+    margin-top: 12px;
+    background: linear-gradient(135deg, #fbbf24 0%, #f59e0b 34%, #d97706 68%, #f59e0b 100%);
+    background-size: 200% 100%;
+    border: 1px solid rgba(255, 232, 160, .85);
+    color: #2a1500;
+    text-shadow: 0 1px 0 rgba(255, 255, 255, .35);
+    box-shadow: 0 0 0 1px rgba(245, 158, 11, .35), 0 0 18px rgba(245, 158, 11, .55), inset 0 1px 1px rgba(255, 255, 255, .5);
+    animation: nx-player-fix-btn-glow 1.8s ease-in-out infinite, nx-player-fix-btn-gradient 3s linear infinite;
+}
+#fixPlayerSubmitBtn::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: -60%;
+    width: 40%;
+    height: 100%;
+    background: linear-gradient(100deg, transparent, rgba(255, 255, 255, .55), transparent);
+    transform: skewX(-20deg);
+    pointer-events: none;
+    animation: nx-player-fix-btn-sheen 2.4s ease-in-out infinite;
+}
+@keyframes nx-player-fix-btn-glow {
+    0%, 100% {
+        box-shadow: 0 0 0 1px rgba(245, 158, 11, .32), 0 0 12px rgba(245, 158, 11, .44), inset 0 1px 1px rgba(255, 255, 255, .45);
+        transform: translateY(0) scale(1);
+    }
+    50% {
+        box-shadow: 0 0 0 1px rgba(255, 232, 160, .55), 0 0 25px rgba(245, 158, 11, .88), inset 0 1px 1px rgba(255, 255, 255, .65);
+        transform: translateY(-1px) scale(1.012);
+    }
+}
+@keyframes nx-player-fix-btn-gradient {
+    0% { background-position: 0% 50%; }
+    100% { background-position: 200% 50%; }
+}
+@keyframes nx-player-fix-btn-sheen {
+    0%, 55% { left: -60%; }
+    100% { left: 130%; }
+}
+#fixPlayerSubmitBtn:hover { filter: brightness(1.08); }
+#fixPlayerSubmitBtn:active { transform: scale(.985); }
+#fixPlayerSubmitBtn:disabled { animation: none; opacity: .72; filter: grayscale(.15); }
+
+/* Nombre verificado en dorado + sello azul, igual que la página principal */
+#fixPlayerIdCard .fix-player-verified-line {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    max-width: 100%;
+    font-family: var(--nx-font-display);
+    line-height: 1.25;
+}
+#fixPlayerIdCard .fix-player-verified-line .nx-player-nick-label {
+    color: #fff;
+    font-weight: 800;
+    font-size: 13px;
+    text-shadow: 0 0 6px rgba(255, 205, 90, .95), 0 0 12px rgba(255, 190, 60, .55), 0 1px 2px rgba(0, 0, 0, .8);
+}
+#fixPlayerIdCard .fix-player-verified-line .nx-player-nick-gold {
+    display: inline-block;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    font-weight: 800;
+    font-size: 15px;
+    color: #f6d36b;
+    background: linear-gradient(110deg, #9a6813 0%, #ffe9a3 22%, #f2c14a 42%, #fff6d0 55%, #d39b24 74%, #ffecae 100%);
+    background-size: 220% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .78)) drop-shadow(0 0 5px rgba(255, 213, 100, .55));
+    animation: nx-recent-silver 3.4s linear infinite;
+}
+#fixPlayerIdCard .fix-player-verified-line .nx-player-nick-verified {
+    width: 16px;
+    height: 16px;
+    margin-left: 0;
+    vertical-align: -2px;
+}
+#fixPlayerIdCard .fix-player-verified-hint {
+    display: block;
+    margin-top: 4px;
+    font-size: 11px;
+    font-weight: 700;
+    color: rgba(255, 235, 180, .82);
+    font-family: var(--nx-font-sans);
+}
+@media (prefers-reduced-motion: reduce) {
+    #fixPlayerIdCard,
+    #fixPlayerIdCard::before,
+    #fixPlayerSubmitBtn,
+    #fixPlayerSubmitBtn::after,
+    #fixPlayerIdCard .nx-player-nick-gold,
+    #fixPlayerIdCard .nx-player-nick-verified svg,
+    #fixPlayerIdCard .nx-player-nick-verified .pf-seal { animation: none !important; }
+}
+html.lite #fixPlayerIdCard,
+html.lite #fixPlayerIdCard::before,
+html.lite #fixPlayerSubmitBtn,
+html.lite #fixPlayerSubmitBtn::after,
+html.lite #fixPlayerIdCard .nx-player-nick-gold,
+html.lite #fixPlayerIdCard .nx-player-nick-verified svg,
+html.lite #fixPlayerIdCard .nx-player-nick-verified .pf-seal { animation: none !important; }
 </style>
 {% endblock %}
 
@@ -895,6 +1060,7 @@
                     {% if st == 'completed' %}¡ORDEN COMPLETADA #{{ order.order_number }}!
                     {% elif st == 'rejected' %}ORDEN RECHAZADA #{{ order.order_number }}
                     {% elif st == 'refunded' %}ORDEN DEVUELTA #{{ order.order_number }}
+                    {% elif needs_player_fix %}CORRIGE TU ID #{{ order.order_number }}
                     {% else %}PROCESANDO ORDEN #{{ order.order_number }}{% endif %}
                 </span>
             </div>
@@ -912,6 +1078,7 @@
             {% elif st == 'approved' %}¡PAGO CONFIRMADO!
             {% elif st == 'rejected' %}ORDEN RECHAZADA
             {% elif st == 'refunded' %}TE DEVOLVIMOS TU DINERO 💸
+            {% elif needs_player_fix %}CORRIGE TU {{ player_field_label|upper }}
             {% else %}¡Tu pedido se está procesando!{% endif %}
         </h2>
 
@@ -957,8 +1124,75 @@
         </div>
         {% endif %}
 
+        <!-- Corrección de ID: el proveedor rechazó el ID/zona del jugador.
+             Va arriba, igual que el aviso de pago incompleto, para que se vea
+             sin hacer scroll. -->
+        {% if needs_player_fix %}
+        <div class="nx-manual-wa" id="fixPlayerIdCard"
+             data-order-number="{{ order.order_number }}"
+             data-game-id="{{ order.game_id }}"
+             data-player-kind="{{ player_field_kind }}"
+             data-player-label="{{ player_field_label }}"
+             data-zone-label="{{ zone_label }}"
+             data-verifiable="{{ 'true' if player_verify_available else 'false' }}">
+            <h3 id="corregir-id" style="scroll-margin-top:14px;">⚠ Corrige tu {{ player_field_label }}</h3>
+            <p>El juego rechazó el {{ player_field_label }} de esta orden. <strong>Tu pago ya está confirmado</strong>:
+                escribe el dato correcto y la recarga se reintenta automáticamente.</p>
+            <p style="font-size:13px;opacity:.85;">
+                {{ player_field_label }} actual: <strong>{{ order.player_id or '—' }}</strong>
+                {% if order.game and order.game.requires_zone_id %}
+                · {{ zone_label }} actual: <strong>{{ order.zone_id or '—' }}</strong>
+                {% endif %}
+            </p>
+
+            <label for="fixPlayerIdInput" style="display:block;margin-top:12px;font-size:12px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;opacity:.85;">
+                Nuevo {{ player_field_label }}
+            </label>
+            <input type="text" id="fixPlayerIdInput" maxlength="100" autocomplete="off"
+                   value="{{ order.player_id or '' }}"
+                   inputmode="{{ 'email' if player_field_kind == 'email' else ('tel' if player_field_kind == 'phone' else ('numeric' if player_field_kind == 'numeric' else 'text')) }}"
+                   placeholder="Escribe tu {{ player_field_label }}"
+                   style="width:100%;margin-top:6px;padding:11px 14px;border-radius:10px;border:1px solid rgba(255,255,255,.18);background:rgba(0,0,0,.25);color:inherit;text-align:center;letter-spacing:.08em;font-size:15px;">
+
+            {% if order.game and order.game.requires_zone_id %}
+            <label for="fixPlayerZoneInput" style="display:block;margin-top:12px;font-size:12px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;opacity:.85;">
+                {{ zone_label }}
+            </label>
+            <input type="text" id="fixPlayerZoneInput" maxlength="{{ zone_max_digits or 30 }}" autocomplete="off"
+                   value="{{ order.zone_id or '' }}"
+                   inputmode="{{ 'numeric' if zone_max_digits else 'text' }}"
+                   placeholder="Escribe tu {{ zone_label }}"
+                   style="width:100%;margin-top:6px;padding:11px 14px;border-radius:10px;border:1px solid rgba(255,255,255,.18);background:rgba(0,0,0,.25);color:inherit;text-align:center;letter-spacing:.08em;font-size:15px;">
+            {% endif %}
+
+            {% if not can_modify_order %}
+            <label for="fixPlayerRefInput" style="display:block;margin-top:12px;font-size:12px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;opacity:.85;">
+                Últimos dígitos de tu referencia de pago
+            </label>
+            <input type="text" id="fixPlayerRefInput" maxlength="12" autocomplete="off"
+                   inputmode="numeric" placeholder="Ej: 456789"
+                   style="width:100%;margin-top:6px;padding:11px 14px;border-radius:10px;border:1px solid rgba(255,255,255,.18);background:rgba(0,0,0,.25);color:inherit;text-align:center;letter-spacing:.08em;font-size:15px;">
+            <p style="margin:4px 0 0;font-size:11px;opacity:.7;">Los ves en tu comprobante. Así confirmamos que la orden es tuya.</p>
+            {% endif %}
+
+            <div id="fixPlayerVerifyBox" aria-live="polite"
+                 style="margin-top:10px;min-height:18px;font-size:13px;line-height:1.45;opacity:.9;">
+                {% if player_verify_available %}
+                <span style="opacity:.75;">Verificamos el nombre automáticamente si el servicio está disponible.</span>
+                {% else %}
+                <span style="opacity:.75;">La verificación automática no está disponible para este juego; igual puedes enviar el dato corregido.</span>
+                {% endif %}
+            </div>
+
+            <button type="button" class="submit-btn" id="fixPlayerSubmitBtn">
+                Enviar {{ player_field_label }} corregido y reintentar
+            </button>
+            <p class="nx-order-hint" id="fixPlayerStatusMsg" style="margin-top:10px"></p>
+        </div>
+        {% endif %}
+
         <!-- Timer / aviso de verificación -->
-        {% if st == 'pending' %}
+        {% if st == 'pending' and not needs_player_fix %}
         <div class="nx-timer-box" id="nxOrderTimerBox">
             <p class="l1">Espera mientras se procesa la solicitud (<span class="cnt" id="nxOrderTimer">0:00</span>)...</p>
             <p class="l2">Puede tardar hasta 1 minuto en procesar la orden.</p>
@@ -1244,7 +1478,7 @@
             {% if is_manual_order %}Esta orden será revisada por nuestro equipo. {% endif %}
             <button onclick="location.reload()" class="btn-link">Actualizar estado</button>
         </p>
-        {% if auto_verify_allowed %}
+        {% if auto_verify_allowed and not needs_player_fix %}
         <p class="nx-order-hint" id="autoVerifyHint">Verificando tu pago automáticamente...</p>
         {% endif %}
         {% endif %}
@@ -2365,7 +2599,7 @@
     }, 1500);
 })();
 </script>
-{% if auto_verify_allowed %}
+{% if auto_verify_allowed and not needs_player_fix %}
 <script>
 (function () {
     var hint = document.getElementById('autoVerifyHint');
@@ -2449,6 +2683,10 @@
             .then(function (data) {
                 if (hint && data.message) {
                     hint.textContent = data.message;
+                }
+                if (data.needs_player_fix === true) {
+                    window.location.reload();
+                    return;
                 }
                 if ((data.payment_verified || data.verified || data.status === 'completed') && typeof window.refreshOrderMinigameState === 'function') {
                     window.refreshOrderMinigameState();
@@ -2669,6 +2907,189 @@
             .finally(function () {
                 submitBtn.disabled = false;
                 submitBtn.textContent = 'Completar pago';
+            });
+    });
+})();
+</script>
+{% endif %}
+{% if needs_player_fix %}
+<script>
+(function () {
+    var card = document.getElementById('fixPlayerIdCard');
+    if (!card) return;
+    var orderNumber = card.getAttribute('data-order-number') || {{ order.order_number|tojson }};
+    var gameId = card.getAttribute('data-game-id') || '';
+    var kind = card.getAttribute('data-player-kind') || 'numeric';
+    var label = card.getAttribute('data-player-label') || 'ID de jugador';
+    var zoneLabel = card.getAttribute('data-zone-label') || 'Zone ID';
+    var verifiable = card.getAttribute('data-verifiable') === 'true';
+    var input = document.getElementById('fixPlayerIdInput');
+    var zoneInput = document.getElementById('fixPlayerZoneInput');
+    var refInput = document.getElementById('fixPlayerRefInput');
+    var verifyBox = document.getElementById('fixPlayerVerifyBox');
+    var submitBtn = document.getElementById('fixPlayerSubmitBtn');
+    var statusMsg = document.getElementById('fixPlayerStatusMsg');
+    if (!input || !submitBtn) return;
+
+    var defaultVerifyText = verifyBox ? verifyBox.textContent.trim() : '';
+    var verifyTimer = null;
+    var verifySeq = 0;
+    var lastChecked = '';
+
+    function setVerifyText(text, color) {
+        if (!verifyBox) return;
+        verifyBox.textContent = '';
+        var span = document.createElement('span');
+        span.textContent = text;
+        if (color) span.style.color = color;
+        verifyBox.appendChild(span);
+    }
+    function setVerifyNick(nick) {
+        if (!verifyBox) return;
+        verifyBox.textContent = '';
+        var line = document.createElement('span');
+        line.className = 'fix-player-verified-line';
+        var labelEl = document.createElement('span');
+        labelEl.className = 'nx-player-nick-label';
+        labelEl.textContent = 'Nick:';
+        var nameEl = document.createElement('span');
+        nameEl.className = 'nx-player-nick-gold';
+        nameEl.textContent = nick;
+        var verEl = document.createElement('span');
+        verEl.className = 'nx-player-nick-verified';
+        verEl.setAttribute('aria-label', 'Verificado');
+        verEl.setAttribute('role', 'img');
+        verEl.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false">' +
+            '<path class="pf-seal" d="M12.00 1.50 L15.18 4.33 L19.42 4.58 L19.67 8.82 L22.50 12.00 L19.67 15.18 L19.42 19.42 L15.18 19.67 L12.00 22.50 L8.82 19.67 L4.58 19.42 L4.33 15.18 L1.50 12.00 L4.33 8.82 L4.58 4.58 L8.82 4.33 Z"></path>' +
+            '<path class="pf-verified-check" d="m7.4 12.6 3.1 3.1 6.1-6.6"></path></svg>';
+        line.appendChild(labelEl);
+        line.appendChild(nameEl);
+        line.appendChild(verEl);
+        var hint = document.createElement('span');
+        hint.className = 'fix-player-verified-hint';
+        hint.textContent = 'Revisa que sea tu cuenta.';
+        verifyBox.appendChild(line);
+        verifyBox.appendChild(hint);
+    }
+    function resetVerifyHint() {
+        if (!verifyBox) return;
+        if (defaultVerifyText) setVerifyText(defaultVerifyText, '');
+        else verifyBox.textContent = '';
+    }
+    function setStatus(text, color) {
+        if (!statusMsg) return;
+        statusMsg.textContent = text || '';
+        statusMsg.style.color = color || '';
+    }
+
+    function normalizedPlayerValue() {
+        var raw = String(input.value || '').trim();
+        if (kind === 'numeric') return raw.replace(/\D/g, '');
+        return raw;
+    }
+
+    function runVerify() {
+        if (!verifiable) return;
+        var value = normalizedPlayerValue();
+        if (!value || (kind === 'numeric' && !/^\d{4,}$/.test(value))) {
+            verifySeq++;
+            lastChecked = '';
+            resetVerifyHint();
+            return;
+        }
+        if (value === lastChecked) return;
+        lastChecked = value;
+        var seq = ++verifySeq;
+        setVerifyText('Verificando ' + label + '...', '');
+        fetch('/store/player/verify/auto?uid=' + encodeURIComponent(value) + '&gid=' + encodeURIComponent(gameId), {
+            credentials: 'same-origin',
+            headers: {'Accept': 'application/json'}
+        })
+            .then(function (r) {
+                return r.json().catch(function () { return null; }).then(function (body) {
+                    return {status: r.status, body: body};
+                });
+            })
+            .then(function (res) {
+                if (seq !== verifySeq) return;
+                var body = res.body || {};
+                if (res.status === 200 && body.ok && body.nick) {
+                    setVerifyNick(String(body.nick));
+                } else if (res.status === 404 || res.status === 400) {
+                    setVerifyText('No encontramos ese ' + label + '. Revisa que esté bien escrito; igual puedes enviarlo y reintentar.', '#fcd34d');
+                } else {
+                    setVerifyText('No se pudo verificar el ' + label + ' ahora. Igual puedes enviarlo y reintentar.', '');
+                }
+            })
+            .catch(function () {
+                if (seq !== verifySeq) return;
+                setVerifyText('No se pudo verificar el ' + label + ' ahora. Igual puedes enviarlo y reintentar.', '');
+            });
+    }
+
+    input.addEventListener('input', function () {
+        if (!verifiable) return;
+        if (verifyTimer) window.clearTimeout(verifyTimer);
+        verifyTimer = window.setTimeout(runVerify, 750);
+    });
+    input.addEventListener('blur', function () {
+        if (!verifiable) return;
+        if (verifyTimer) window.clearTimeout(verifyTimer);
+        runVerify();
+    });
+
+    submitBtn.addEventListener('click', function () {
+        var raw = String(input.value || '').trim();
+        var playerId = normalizedPlayerValue();
+        if (!playerId && kind === 'numeric') {
+            setStatus('Escribe tu ' + label + '.', '#fca5a5');
+            input.focus();
+            return;
+        }
+        if (!raw && kind !== 'numeric') {
+            setStatus('Escribe tu ' + label + '.', '#fca5a5');
+            input.focus();
+            return;
+        }
+        var zoneId = zoneInput ? String(zoneInput.value || '').trim() : '';
+        if (zoneInput && !zoneId) {
+            setStatus('Escribe tu ' + zoneLabel + '.', '#fca5a5');
+            zoneInput.focus();
+            return;
+        }
+        var referenceTail = refInput ? String(refInput.value || '').trim() : '';
+        if (refInput && referenceTail.length < 4) {
+            setStatus('Escribe los últimos 4 dígitos de la referencia con la que pagaste.', '#fca5a5');
+            refInput.focus();
+            return;
+        }
+        var originalText = submitBtn.textContent;
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Enviando...';
+        setStatus('Guardando y reintentando tu recarga...', '');
+        fetch('/order/' + encodeURIComponent(orderNumber) + '/fix-player-id', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
+            body: JSON.stringify({player_id: raw, zone_id: zoneId, reference_tail: referenceTail})
+        })
+            .then(function (r) {
+                return r.json().catch(function () { return {ok: false, message: 'No se pudo leer la respuesta del servidor.'}; });
+            })
+            .then(function (data) {
+                if (!data || !data.ok) {
+                    submitBtn.disabled = false;
+                    submitBtn.textContent = originalText;
+                    setStatus((data && data.message) || 'No se pudo enviar el dato corregido. Inténtalo de nuevo.', '#fca5a5');
+                    return;
+                }
+                setStatus(data.message || 'Listo. Actualizando tu orden...', '#86efac');
+                window.setTimeout(function () { window.location.reload(); }, 1100);
+            })
+            .catch(function () {
+                submitBtn.disabled = false;
+                submitBtn.textContent = originalText;
+                setStatus('No se pudo contactar al servidor. Revisa tu conexión e inténtalo otra vez.', '#fca5a5');
             });
     });
 })();

@@ -462,7 +462,7 @@
             card.appendChild(el('p', 'sc-card-text', order.text));
             card.appendChild(el('span', 'sc-card-meta', '#' + order.number + (order.date ? ' · ' + order.date : '')));
             bubble.appendChild(card);
-            var actions = [{ label: 'Ver mi orden ›', href: order.url, primary: !order.needs_support }];
+            var actions = [{ label: order.action_label || 'Ver mi orden ›', href: order.url, primary: !order.needs_support }];
             if (order.needs_support) actions.push({ label: 'Hablar con soporte', action: talkToSupport, primary: true });
             addActions(bubble, actions);
         });

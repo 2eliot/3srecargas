@@ -273,6 +273,11 @@ class Order(db.Model):
     # diagnosticar un monto o estado raro sin adivinar — antes no se
     # guardaba nada de esto y no había forma de revisar hacia atrás.
     payment_verification_raw_response = db.Column(db.Text)
+    # Datos leídos del comprobante para emparejar pagos de Bancamiga cuando el
+    # banco de origen (p. ej. Mercantil) cambia la referencia al llegar:
+    # {issuer_bank, date, time, amount, currency, reference, checked_at,
+    #  last_lookup_at, last_phase}. Solo se usa con el método Bancamiga.
+    capture_payment_meta = db.Column(db.Text)
     # Lo que costó esta venta a la tienda (USD, 4 decimales), congelado cuando el costo del paquete cambió solo
     # (utils/package_costs.py). Vacío = la venta usa el costo que tenga el paquete en ese momento.
     cost_usd = db.Column(db.Numeric(12, 4))

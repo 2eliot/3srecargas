@@ -4134,6 +4134,7 @@ window.nxDebug = function () {};
     var COMMUNITY_LAST_SHOWN_KEY = 'store:community-popup-last-shown';
     var COMMUNITY_MUTED_UNTIL_KEY = 'store:community-popup-muted-until';
     var communityPopupCloseTimer = null;
+    var communityPopupRetryTimer = null;
 
     function communityPopupConfig() {
         return window.NX_COMMUNITY_POPUP || { enabled: false, intervalHours: 3, whatsappUrl: '' };
@@ -4162,6 +4163,17 @@ window.nxDebug = function () {};
 
     function openCommunityPopup() {
         if (!communityPopup) return;
+        // Si está abierto el aviso urgente de una orden, esperar a que se cierre
+        // para no encimar dos popups.
+        if (document.body.classList.contains('urgent-notif-popup-open')) {
+            if (!communityPopupRetryTimer) {
+                communityPopupRetryTimer = window.setTimeout(function () {
+                    communityPopupRetryTimer = null;
+                    openCommunityPopup();
+                }, 3000);
+            }
+            return;
+        }
         if (communityPopupJoinBtn) {
             communityPopupJoinBtn.href = communityPopupConfig().whatsappUrl || 'https://whatsapp.com';
         }

@@ -12,8 +12,9 @@ from ..models import (
 from .locks import acquire_lock, release_lock
 from .code_crypto import decrypt_code, decrypt_code_checked, encrypt_code
 from .minigames import ensure_minigame_opportunity
-from .notifications import notify_order_approved, notify_order_completed
+from .notifications import notify_order_approved, notify_order_completed, notify_order_needs_player_fix
 from .order_pause import order_paused_now, paused_result
+from .order_states import order_blocked_cause, order_needs_player_fix
 from .points import award_points_for_order
 from .provider_switch import backup_enabled
 
@@ -408,10 +409,34 @@ _REV_NON_RETRYABLE_PATTERNS = (
     ('not found', 'mapping'),
     ('id de jugador inválido', 'player'),
     ('id de jugador invalido', 'player'),
+    ('verifica el id de jugador', 'player'),
+    ('verifica el id del jugador', 'player'),
+    ('verificar el id de jugador', 'player'),
+    ('verificar el id del jugador', 'player'),
     ('invalid player', 'player'),
     ('usuario no existe', 'player'),
     ('user id não existe', 'player'),
     ('user id nao existe', 'player'),
+)
+
+# Mensajes (de cualquier proveedor) que significan que el ID/zona del jugador
+# no sirve y hay que pedirle al cliente que lo corrija. Se compara en
+# minúsculas y sin tildes para atrapar variantes de redacción.
+_PLAYER_ERROR_PATTERNS = (
+    'id de jugador inválido', 'id de jugador invalido',
+    'id del jugador inválido', 'id del jugador invalido',
+    'verifica el id de jugador', 'verifica el id del jugador',
+    'verificar el id de jugador', 'verificar el id del jugador',
+    'revisa el id de jugador', 'revisa el id del jugador',
+    'id de jugador no existe', 'id de jugador no encontrado',
+    'id del jugador no existe', 'id del jugador no encontrado',
+    'usuario no existe', 'jugador no existe', 'jugador no encontrado',
+    'invalid player', 'player not found', 'player does not exist',
+    'player_id not found', 'invalid player id', 'invalid_player',
+    'player_not_found', 'target_not_found', 'invalid_target',
+    'user id não existe', 'user id nao existe',
+    'zona inválida', 'zona invalida', 'invalid zone', 'invalid_zone',
+    'servidor inválido', 'servidor invalido', 'invalid server',
 )
 
 _REV_NON_RETRYABLE_HINTS = {
@@ -419,7 +444,7 @@ _REV_NON_RETRYABLE_HINTS = {
         'El paquete ya no existe en Revendedores. Vuelve a sincronizar el catálogo '
         '(Admin → Revendedores → Sincronizar) y revisa el mapeo de este paquete.'
     ),
-    'player': 'Verifica el ID del jugador con el cliente antes de reintentar.',
+    'player': 'El cliente puede corregir el ID desde su orden; si no, verifica el ID del jugador antes de reintentar.',
     'balance': 'Recarga saldo en Revendedores y vuelve a darle Aprobar: la aprobación manual reintenta esta recarga.',
 }
 
@@ -477,15 +502,114 @@ def is_transient_revendedores_error(message):
     return bool(text) and any(needle in text for needle in _REV_TRANSIENT_PATTERNS)
 
 
+def _fold_error_text(message):
+    text = str(message or '').strip().lower()
+    for accented, plain in (
+        ('á', 'a'), ('é', 'e'), ('í', 'i'), ('ó', 'o'), ('ú', 'u'), ('ü', 'u'), ('ñ', 'n'),
+    ):
+        text = text.replace(accented, plain)
+    return text
+
+
+def classify_player_error(message):
+    """True si el mensaje del proveedor indica ID/zona de jugador inválida."""
+    text = _fold_error_text(message)
+    if not text:
+        return False
+    return any(needle in text for needle in _PLAYER_ERROR_PATTERNS)
+
+
 def classify_revendedores_error(message):
     """Devuelve la causa si el error es definitivo, o None si vale reintentar."""
-    text = str(message or '').strip().lower()
+    text = _fold_error_text(message)
     if not text:
         return None
+    if classify_player_error(text):
+        return 'player'
     for needle, cause in _REV_NON_RETRYABLE_PATTERNS:
-        if needle in text:
+        if _fold_error_text(needle) in text:
             return cause
     return None
+
+
+def _player_target_sig(order):
+    return f'{str(getattr(order, "player_id", "") or "").strip()}|{str(getattr(order, "zone_id", "") or "").strip()}'
+
+
+def notify_player_fix_once(order, auto_resp):
+    """Avisa al cliente (correo, campana y push) que debe corregir su ID.
+    Se hace una sola vez por bloqueo/ID: si el scheduler vuelve a tocar la
+    orden bloqueada no repite el aviso."""
+    sig = _player_target_sig(order)
+    if auto_resp.get('player_fix_notified_sig') == sig:
+        return False
+    auto_resp['player_fix_notified_sig'] = sig
+    try:
+        notify_order_needs_player_fix(order)
+    except Exception:
+        try:
+            current_app.logger.warning(
+                '[Order] no se pudo avisar al cliente que corrija el ID de la orden %s',
+                getattr(order, 'order_number', '?'), exc_info=True,
+            )
+        except Exception:
+            pass
+    return True
+
+
+def reset_order_delivery_for_player_fix(order):
+    """Limpia el bloqueo por ID inválido para reintentar con el ID corregido.
+
+    No borra `automation_response` completo: conserva los pasos ya entregados,
+    los contadores de intentos y el historial. Así el próximo intento de
+    Revendedores usa un `external_order_id` nuevo (no reutiliza el del ID
+    equivocado) y Central One genera una llave de idempotencia nueva. El pago
+    verificado, el descuento y los montos no se tocan."""
+    try:
+        state = json.loads(order.automation_response or '{}')
+    except (TypeError, ValueError):
+        state = {}
+    if not isinstance(state, dict) or not state:
+        order.automation_response = None
+        return
+    steps = state.get('steps') if isinstance(state.get('steps'), list) else []
+    cleared = 0
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        if str(step.get('blocked_cause') or '').strip().lower() != 'player':
+            continue
+        step.update({
+            'blocked_cause': '',
+            'error': '',
+            'pending_verification': False,
+            'ambiguous_attempt': False,
+            'retry_after': '',
+            'next_check_at': '',
+            'external_order_id': '',
+            'remote_order_id': '',
+            'idempotency_key': '',
+        })
+        cleared += 1
+    if not cleared:
+        idx = state.get('current_step_index')
+        if isinstance(idx, int) and 0 <= idx < len(steps) and isinstance(steps[idx], dict):
+            step = steps[idx]
+            if not step.get('success'):
+                step.update({
+                    'blocked_cause': '', 'error': '', 'pending_verification': False,
+                    'ambiguous_attempt': False, 'retry_after': '', 'next_check_at': '',
+                    'external_order_id': '', 'remote_order_id': '', 'idempotency_key': '',
+                })
+    state['blocked_cause'] = ''
+    state['last_error'] = ''
+    # Estados viejos planos (sin lista `steps`): limpian también el intento
+    # anterior de arriba para no reutilizar su external_order_id.
+    state['external_order_id'] = ''
+    state['error'] = ''
+    state['pending_verification'] = any(bool(s.get('pending_verification')) for s in steps if isinstance(s, dict))
+    state.pop('player_fix_notified_sig', None)
+    order.automation_response = json.dumps(state)
 
 
 def _check_revendedores_attempt_status(base_url, api_key, external_order_id):
@@ -623,6 +747,13 @@ def process_revendedores_queue(order, base_state=None, force=False):
             blocked_cause = ''
 
         if blocked_cause:
+            if blocked_cause == 'player' and notify_player_fix_once(order, auto_resp):
+                order.automation_response = json.dumps(auto_resp)
+                order.updated_at = datetime.utcnow()
+                try:
+                    db.session.commit()
+                except Exception:
+                    db.session.rollback()
             hint = _REV_NON_RETRYABLE_HINTS.get(blocked_cause) or 'Corrige el ID del jugador (u otro dato) antes de reintentar.'
             return {
                 'ok': False,
@@ -707,12 +838,52 @@ def process_revendedores_queue(order, base_state=None, force=False):
 
                 # 'fallida' u otro estado → confirmado que el intento
                 # anterior no se completó (y Revendedores ya reembolsó su
-                # saldo), así que es seguro generar un intento nuevo más
-                # abajo sin riesgo de duplicar la recarga. Si ese intento
-                # nuevo vuelve a salir 'fallida', el manejo de la respuesta
-                # del POST (más abajo) es el que decide detenerse en vez de
-                # seguir reintentando solo.
+                # saldo). Antes se generaba un intento nuevo a ciegas, aunque
+                # el motivo fuera un ID inválido (el intento nuevo iba a
+                # fallar igual). Si el error confirma que el problema es el
+                # ID/zona, se bloquea para que el cliente lo corrija.
                 if confirmed_status == 'fallida':
+                    confirmed_error = str(confirmed_order.get('error') or '').strip()
+                    if classify_player_error(confirmed_error):
+                        step.update({
+                            'success': False,
+                            'pending_verification': False,
+                            'error': confirmed_error,
+                            'blocked_cause': 'player',
+                            'ambiguous_attempt': False,  # se confirmó que no recargó
+                            'order_id': confirmed_order.get('id') or step.get('order_id'),
+                            'reference_no': confirmed_order.get('reference_no') or step.get('reference_no', ''),
+                        })
+                        auto_resp['pending_verification'] = False
+                        auto_resp['current_step_index'] = step_index
+                        auto_resp['external_order_id'] = previous_ext_id
+                        auto_resp['last_error'] = confirmed_error
+                        auto_resp['blocked_cause'] = 'player'
+                        note = (
+                            f'[Revendedores API][Paso {step_index + 1}] Revendedores confirmó que el intento '
+                            f'{previous_ext_id} falló: {confirmed_error}. No se reintenta automáticamente; '
+                            'el cliente puede corregir el ID desde su orden.'
+                        )
+                        if note not in (order.notes or ''):
+                            order.notes = ((order.notes or '') + '\n' + note).strip()
+                        notify_player_fix_once(order, auto_resp)
+                        order.automation_response = json.dumps(auto_resp)
+                        order.updated_at = datetime.utcnow()
+                        db.session.commit()
+                        hint = _REV_NON_RETRYABLE_HINTS.get('player', '')
+                        return {
+                            'ok': False,
+                            'changed': False,
+                            'pending_verification': False,
+                            'current_step_index': step_index,
+                            'blocked_cause': 'player',
+                            'message': (
+                                f'Revendedores confirmó que la recarga del paso {step_index + 1} falló: '
+                                f'{confirmed_error}. {hint}'
+                            ).strip(),
+                            'category': 'danger',
+                            **_rev_rejection_flags(steps, step_index, step, 'player'),
+                        }
                     step['ambiguous_attempt'] = False  # se confirmó que no recargó
 
         # Rechazo temporal anterior: se espera REV_TRANSIENT_RETRY_SECONDS
@@ -933,20 +1104,24 @@ def process_revendedores_queue(order, base_state=None, force=False):
                 }
 
             if rev_reported_status == 'fallida' or non_retryable_cause:
-                hint = _REV_NON_RETRYABLE_HINTS.get(non_retryable_cause, '')
+                cause = non_retryable_cause or 'rejected'
+                hint = _REV_NON_RETRYABLE_HINTS.get(cause, '')
                 step.update({
                     'rev_attempt': rev_attempt,
                     'external_order_id': ext_order_id,
                     'error': rev_error,
                     'success': False,
                     'pending_verification': False,
-                    'blocked_cause': non_retryable_cause or 'rejected',
-                    'ambiguous_attempt': bool(step.get('ambiguous_attempt')),
+                    'blocked_cause': cause,
+                    'ambiguous_attempt': False if cause == 'player' else bool(step.get('ambiguous_attempt')),
                 })
                 auto_resp['pending_verification'] = False
                 auto_resp['current_step_index'] = step_index
                 auto_resp['last_error'] = rev_error
-                auto_resp['blocked_cause'] = non_retryable_cause or 'rejected'
+                auto_resp['blocked_cause'] = cause
+                if cause == 'player':
+                    notify_player_fix_once(order, auto_resp)
+                    order.updated_at = datetime.utcnow()
                 order.automation_response = json.dumps(auto_resp)
                 rejection_note = f'[Revendedores API][Paso {step_index + 1}] Revendedores rechazó la recarga: {rev_error}. No se reintenta automáticamente.' + (f' {hint}' if hint else '')
                 existing_notes = order.notes or ''

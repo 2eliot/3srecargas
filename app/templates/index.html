@@ -669,6 +669,12 @@
     var timerInterval = null;
     var toastTimeout = null;
     var extractionRequestId = 0;
+    var autoSwitchingMethod = false;
+    var lastExtractionMismatch = false;
+    var lastExtractionMismatchMessage = '';
+    var lastNotReceipt = false;
+    var lastNotReceiptMessage = '';
+    var lastNoReferenceMessage = '';
 
     /* ── Utilidades ────────────────────────────────────────────────── */
     function showToast(message, durationMs) {
@@ -713,6 +719,30 @@
 
     function getCheckedMethod() {
         return document.querySelector('input[name="payment_method"]:checked');
+    }
+
+    // Cambia el método de pago solo (sin disparar otra lectura del comprobante).
+    function switchPaymentMethod(code) {
+        var wanted = String(code || '').trim().toLowerCase();
+        if (!wanted) return false;
+        var options = document.querySelectorAll('input[name="payment_method"]');
+        for (var i = 0; i < options.length; i++) {
+            if (String(options[i].value || '').trim().toLowerCase() === wanted) {
+                if (options[i].checked) return true;
+                autoSwitchingMethod = true;
+                options[i].checked = true;
+                try {
+                    options[i].dispatchEvent(new Event('change', { bubbles: true }));
+                } catch (err) {
+                    var evt = document.createEvent('HTMLEvents');
+                    evt.initEvent('change', true, false);
+                    options[i].dispatchEvent(evt);
+                }
+                autoSwitchingMethod = false;
+                return true;
+            }
+        }
+        return false;
     }
 
     function getTotalText() {
@@ -972,6 +1002,9 @@
             renderPaybox();
             syncAmounts();
             applyMethodSections();
+            if (!autoSwitchingMethod && proofInput && proofInput.files && proofInput.files.length) {
+                runExtraction();
+            }
         });
     });
 
@@ -1170,17 +1203,29 @@
     }
 
     function runExtraction() {
-        if (isBinanceAutoSelected() || !proofInput || !proofInput.files || !proofInput.files.length) {
+        if (!proofInput || !proofInput.files || !proofInput.files.length) {
             if (aiRefInput) aiRefInput.value = '';
+            lastExtractionMismatch = false;
+            lastExtractionMismatchMessage = '';
+            lastNotReceipt = false;
+            lastNotReceiptMessage = '';
+            lastNoReferenceMessage = '';
             setExtractState('', '');
             return;
         }
         var file = proofInput.files[0];
         var requestId = ++extractionRequestId;
+        lastExtractionMismatch = false;
+        lastExtractionMismatchMessage = '';
+        lastNotReceipt = false;
+        lastNotReceiptMessage = '';
+        lastNoReferenceMessage = '';
         setExtractState('', 'Analizando comprobante...', 'is-loading');
 
         var fd = new FormData();
         fd.append('payment_capture', file);
+        var selectedMethod = getCheckedMethod();
+        fd.append('payment_method', selectedMethod ? String(selectedMethod.value || '') : '');
 
         fetch('/api/extract-payment-reference', { method: 'POST', body: fd })
             .then(function (res) {
@@ -1191,18 +1236,65 @@
             .then(function (data) {
                 if (requestId !== extractionRequestId) return;
                 var ref = String(data.reference || '').trim();
+                var mismatch = !!data.mismatch;
+                var switched = false;
+                if (data.not_receipt) {
+                    lastNotReceipt = true;
+                    lastNotReceiptMessage = String(
+                        data.not_receipt_message || data.message || 'La foto no parece un comprobante de pago. Sube una foto del comprobante de pago.'
+                    ).trim();
+                    lastExtractionMismatch = false;
+                    lastExtractionMismatchMessage = '';
+                    lastNoReferenceMessage = '';
+                    if (aiRefInput) aiRefInput.value = '';
+                    setExtractState('-', lastNotReceiptMessage, 'is-error');
+                    showToast('⚠️ ' + lastNotReceiptMessage, 10000);
+                    return;
+                }
+                lastNotReceipt = false;
+                lastNotReceiptMessage = '';
+                if (mismatch && data.suggested_method_code) {
+                    switched = switchPaymentMethod(data.suggested_method_code);
+                }
                 if (aiRefInput) aiRefInput.value = ref;
+                if (mismatch) {
+                    lastNoReferenceMessage = '';
+                    lastExtractionMismatch = !switched;
+                    lastExtractionMismatchMessage = String(
+                        data.mismatch_message || data.message || 'El comprobante no corresponde al método de pago.'
+                    ).trim();
+                    setExtractState(ref || '-', lastExtractionMismatchMessage, switched ? 'is-warning' : 'is-error');
+                    if (switched && !isBinanceAutoSelected() && ref) {
+                        if (refInput && !refInput.disabled) refInput.value = ref;
+                        if (payerRefInput) payerRefInput.value = ref;
+                    }
+                    showToast((switched ? '✅ ' : '⚠️ ') + lastExtractionMismatchMessage, 9000);
+                    return;
+                }
+                lastExtractionMismatch = false;
+                lastExtractionMismatchMessage = '';
                 if (ref) {
+                    lastNoReferenceMessage = '';
                     setExtractState(ref, data.message || 'Si la referencia manual está mal escrita, validaremos con esta.', 'is-success');
                     if (refInput && !refInput.disabled && !refInput.value.trim()) refInput.value = ref;
                     if (payerRefInput && !payerRefInput.value.trim() && usesPayerVerification()) payerRefInput.value = ref;
                 } else {
-                    setExtractState('-', data.message || 'No se pudo extraer una referencia clara.', data.ok ? 'is-warning' : 'is-error');
+                    lastNoReferenceMessage = String(data.no_reference_message || '').trim();
+                    setExtractState(
+                        '-',
+                        lastNoReferenceMessage || data.message || 'No se pudo extraer una referencia clara del comprobante.',
+                        data.ok ? 'is-warning' : 'is-error'
+                    );
                 }
             })
             .catch(function () {
                 if (requestId !== extractionRequestId) return;
                 if (aiRefInput) aiRefInput.value = '';
+                lastExtractionMismatch = false;
+                lastExtractionMismatchMessage = '';
+                lastNotReceipt = false;
+                lastNotReceiptMessage = '';
+                lastNoReferenceMessage = '';
                 setExtractState('-', 'No se pudo analizar el comprobante en este momento.', 'is-error');
             });
     }
@@ -1245,6 +1337,14 @@
     }
 
     function validateBeforeSubmit() {
+        if (lastNotReceipt) {
+            showToast('⚠️ ' + (lastNotReceiptMessage || 'La foto no parece un comprobante de pago. Sube una foto del comprobante de pago.'), 10000);
+            return false;
+        }
+        if (lastExtractionMismatch) {
+            showToast('⚠️ ' + (lastExtractionMismatchMessage || 'El comprobante no corresponde al método de pago seleccionado.'), 9000);
+            return false;
+        }
         if (isBinanceAutoSelected()) return true;
 
         if (!proofInput || !proofInput.files || !proofInput.files.length) {
@@ -1263,7 +1363,10 @@
                 return false;
             }
         } else if (!refInput || refInput.value.trim().length < 5) {
-            showToast('⚠️ Ingresa el número de referencia.');
+            showToast(
+                '⚠️ ' + (lastNoReferenceMessage || 'Escribe la referencia del pago (mínimo 5 cifras). Sin la referencia no se puede verificar la orden.'),
+                10000
+            );
             return false;
         }
         return true;
