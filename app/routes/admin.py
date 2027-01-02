@@ -28,6 +28,7 @@ from ..models import (
     PromoRaffleConfig, PromoRaffleWinner, PromoRaffleEntry,
     PromoGuessConfig, PromoGuessRound, PromoGuessWinner, PromoGuessAttempt,
     PromoHordeConfig, PromoHordeWinner, SiteNotification, OrderNotification, RankingBoard,
+    SupportChat,
 )
 from ..utils.availability import format_hour, get_manual_schedule
 from ..utils import google_link, google_login
@@ -424,6 +425,9 @@ def cleanup_old_orders():
         for opp in OrderMiniGameOpportunity.query.filter_by(order_id=order.id).all():
             db.session.delete(opp)
         PromoAccumulatedOrderLog.query.filter_by(order_id=order.id).delete()
+        # Un chat de soporte puede estar vinculado a la orden: se desvincula
+        # en vez de borrar el chat, para que el DELETE no falle por la FK.
+        SupportChat.query.filter_by(order_id=order.id).update({'order_id': None}, synchronize_session=False)
         db.session.delete(order)
         changed = True
 
